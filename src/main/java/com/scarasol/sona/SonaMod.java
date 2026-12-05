@@ -11,6 +11,7 @@ import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.config.ModConfig;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
+import net.minecraftforge.fml.loading.FMLPaths;
 import org.slf4j.Logger;
 
 // The value here should match an entry in the META-INF/mods.toml file
@@ -23,7 +24,9 @@ public class SonaMod
 
     public SonaMod()
     {
-        ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, CommonConfig.SPEC, "sona-common.toml");
+        String configFile = "sona-common.toml";
+        CommonConfig.migrateCamouflageConfig(FMLPaths.CONFIGDIR.get().resolve(configFile));
+        ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, CommonConfig.SPEC, configFile);
         SonaSounds.REGISTRY.register(FMLJavaModLoadingContext.get().getModEventBus());
         SonaMobEffects.REGISTRY.register(FMLJavaModLoadingContext.get().getModEventBus());
         SonaEntities.REGISTRY.register(FMLJavaModLoadingContext.get().getModEventBus());

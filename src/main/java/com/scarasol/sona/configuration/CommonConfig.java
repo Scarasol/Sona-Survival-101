@@ -1,10 +1,13 @@
 package com.scarasol.sona.configuration;
 
+import com.electronwill.nightconfig.core.file.CommentedFileConfig;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.common.ForgeConfigSpec;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -104,6 +107,8 @@ public class CommonConfig {
 
     public static final ForgeConfigSpec.ConfigValue<Boolean> PHYSICAL_EFFECT_REMOVE;
     public static final ForgeConfigSpec.ConfigValue<Boolean> ENHANCED_CAMOUFLAGE;
+    public static final ForgeConfigSpec.ConfigValue<Boolean> ALWAYS_SHOW_DETECTION_WARNING;
+    public static final ForgeConfigSpec.DoubleValue BLIND_SPOT_DETECTION_SECONDS;
     public static final ForgeConfigSpec.ConfigValue<Boolean> EXPOSURE_INDICATOR;
     public static final ForgeConfigSpec.ConfigValue<Double> STUN_DAMAGE_MULTIPLIER;
     public static final ForgeConfigSpec.ConfigValue<Boolean> OVER_DOT;
@@ -424,11 +429,20 @@ public class CommonConfig {
                 .define("Keep Whitelist", new ArrayList<>());
         BUILDER.pop();
 
+        BUILDER.push("Camouflage");
+        ENHANCED_CAMOUFLAGE = BUILDER.comment("Camouflaged targets break pursuit when line of sight is lost. "
+                        + "Hostile mobs take longer to notice an unexposed, camouflaged player outside their 150-degree field of view.")
+                .define("Enhanced Camouflage", false);
+        BLIND_SPOT_DETECTION_SECONDS = BUILDER.comment("Time in seconds for enhanced camouflage detection outside a mob's field of view.")
+                .defineInRange("Blind Spot Detection Seconds", 3.0, 0.5, 30.0);
+        ALWAYS_SHOW_DETECTION_WARNING = BUILDER.comment("Show detection warnings even without camouflage or while exposed. "
+                        + "If false, warnings require a positive camouflage score and no Exposure.")
+                .define("Always Show Detection Warning", false);
+        BUILDER.pop();
+
         BUILDER.push("Misc");
         PHYSICAL_EFFECT_REMOVE = BUILDER.comment("Whether physical effects (e.g. Ignition, Frost, etc.) can be removed by items that remove all effects.")
                 .define("Physical Effects Remove", false);
-        ENHANCED_CAMOUFLAGE = BUILDER.comment("Whether or not to enable enhanced camouflage, when enabled, monsters will lose their target if there is a line of sight obstacle between them when tracking a camouflaged target.")
-                .define("Enhanced Camouflage", false);
         EXPOSURE_INDICATOR = BUILDER.comment("Whether entities with Exposure and Sound Decoys render position indicators for players.")
                 .define("Exposure Indicator", true);
         STUN_DAMAGE_MULTIPLIER = BUILDER.comment("The damage received by a stunned creature is increased by a certain multiplier of the original damage.")
@@ -464,6 +478,21 @@ public class CommonConfig {
         BUILDER.pop();
 
         SPEC = BUILDER.build();
+    }
+
+    public static void migrateCamouflageConfig(Path path) {
+        if (!Files.isRegularFile(path)) return;
+        try (var config = CommentedFileConfig.builder(path).sync().preserveInsertionOrder().build()) {
+            config.load();
+            var oldPath = List.of("Misc", "Enhanced Camouflage");
+            if (config.get(oldPath) instanceof Boolean oldValue) {
+                var newPath = ENHANCED_CAMOUFLAGE.getPath();
+                if (!config.contains(newPath)) config.set(newPath, oldValue);
+                config.remove(oldPath);
+                config.removeComment(oldPath);
+                config.save();
+            }
+        }
     }
 
     public static int findIndex(String string, List<String> items){

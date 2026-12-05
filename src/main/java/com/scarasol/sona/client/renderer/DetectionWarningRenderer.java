@@ -5,6 +5,7 @@ import com.scarasol.sona.stealth.DetectionWarning;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
@@ -22,7 +23,13 @@ import java.util.Map;
 public class DetectionWarningRenderer {
     private static final long FADE_TIME = 220;
     private static final long FILL_TIME = 150;
-    private static final long FLASH_TIME = 350;
+    private static final ResourceLocation GLYPHS = new ResourceLocation("sona", "textures/gui/detection_warning.png");
+    private static final float ART_HEIGHT = 88;
+    private static final int FRAME_MS = 40;
+    private static final int NOTICE_FIRST = 51;
+    private static final int NOTICE_SETTLED = 70;
+    private static final int LOCK_FIRST = 150;
+    private static final int LOCK_PERIOD = 36;
     private static final Map<Integer, Marker> MARKERS = new HashMap<>();
     private static ClientLevel level;
 
@@ -60,52 +67,50 @@ public class DetectionWarningRenderer {
         pose.mulPose(minecraft.getEntityRenderDispatcher().cameraOrientation());
         double distance = minecraft.getEntityRenderDispatcher().distanceToSqr(entity);
         float scale = Mth.clamp(0.026f + 0.0014f * (float) Math.sqrt(distance), 0.026f, 0.12f);
-        pose.scale(scale, scale, scale);
-        var vertices = event.getMultiBufferSource().getBuffer(RenderType.debugQuads());
+        float artScale = scale * 12 / ART_HEIGHT;
+        pose.scale(artScale, artScale, artScale);
+        VertexConsumer vertices = event.getMultiBufferSource().getBuffer(RenderType.text(GLYPHS));
         draw(vertices, pose.last().pose(), marker, now, fade);
         pose.popPose();
     }
 
     private static void draw(VertexConsumer vertices, Matrix4f pose, Marker marker, long now, float fade) {
-        boolean locked = marker.state == DetectionWarning.LOCKED;
-        float flash = locked ? 1 - Mth.clamp((now - marker.lockedAt) / (float) FLASH_TIME, 0, 1) : 0;
-        int color = locked ? 0xFF3939 + (Math.round(flash * 130) << 8) + Math.round(flash * 130) : 0xFFD351;
-        float fill = locked ? 1 : marker.fill(now);
-        part(vertices, pose, -1.6f, 3.5f, 1.6f, 12, 12 * fill, color, fade);
-        part(vertices, pose, -1.6f, 0, 1.6f, 2.5f, 12 * fill, color, fade);
+        if (marker.state == DetectionWarning.LOCKED) {
+            int frame = LOCK_FIRST + (int) ((now - marker.lockedAt) / FRAME_MS % LOCK_PERIOD);
+            drawSlice(vertices, pose, frame, true, -13, 99, fade);
+            return;
+        }
+        int frame = 0;
+        float progress = marker.fill(now);
+        if (marker.state >= DetectionWarning.NOTICING) {
+            long elapsed = now - marker.noticingSince;
+            int entry = (int) Math.min(elapsed / FRAME_MS, NOTICE_SETTLED - NOTICE_FIRST);
+            frame = entry < NOTICE_SETTLED - NOTICE_FIRST ? NOTICE_FIRST + entry
+                    : NOTICE_SETTLED + Math.round(progress * (LOCK_FIRST - 1 - NOTICE_SETTLED));
+            progress = elapsed < 200 ? 0 : Math.min(progress, 0.94f);
+        }
+        float edge = ART_HEIGHT * (1 - progress);
+        drawSlice(vertices, pose, frame, false, -13, edge, fade);
+        drawSlice(vertices, pose, frame, true, edge, 99, fade);
     }
 
-    private static void part(VertexConsumer out, Matrix4f pose, float left, float bottom, float right, float top,
-                             float filledTo, int color, float fade) {
-        int outline = 0x201B18;
-        int border = 0xFFE7AF;
-        quad(out, pose, left - 0.3f, bottom, left, top, outline, fade);
-        quad(out, pose, right, bottom, right + 0.3f, top, outline, fade);
-        quad(out, pose, left - 0.3f, bottom - 0.3f, right + 0.3f, bottom, outline, fade);
-        quad(out, pose, left - 0.3f, top, right + 0.3f, top + 0.3f, outline, fade);
-
-        float innerLeft = left + 0.48f;
-        float innerRight = right - 0.48f;
-        float fill = Mth.clamp(filledTo, bottom, top);
-        quad(out, pose, left, bottom, right, fill, color, fade);
-        quad(out, pose, left, fill, innerLeft, top, border, fade);
-        quad(out, pose, innerRight, fill, right, top, border, fade);
-        quad(out, pose, innerLeft, fill, innerRight, bottom + 0.48f, border, fade);
-        quad(out, pose, innerLeft, Math.max(fill, bottom + 0.48f), innerRight, top - 0.48f, outline, fade);
-        quad(out, pose, innerLeft, Math.max(fill, top - 0.48f), innerRight, top, border, fade);
+    private static void drawSlice(VertexConsumer vertices, Matrix4f pose, int frame, boolean solid,
+                                  float top, float bottom, float fade) {
+        // The two atlas banks share the motion, so a moving glyph can be filled from the live game state.
+        float u = (frame % 16) / 16f;
+        float v = (frame / 16 + (solid ? 12 : 0)) / 24f;
+        float vTop = v + (top + 13) / (112 * 24f);
+        float vBottom = v + (bottom + 13) / (112 * 24f);
+        vertex(vertices, pose, -36, bottom, u, vBottom, fade);
+        vertex(vertices, pose, 48, bottom, u + 1 / 16f, vBottom, fade);
+        vertex(vertices, pose, 48, top, u + 1 / 16f, vTop, fade);
+        vertex(vertices, pose, -36, top, u, vTop, fade);
     }
 
-    private static void quad(VertexConsumer out, Matrix4f pose, float left, float bottom, float right, float top,
-                             int rgb, float alpha) {
-        if (top <= bottom) return;
-        vertex(out, pose, left, bottom, rgb, alpha);
-        vertex(out, pose, right, bottom, rgb, alpha);
-        vertex(out, pose, right, top, rgb, alpha);
-        vertex(out, pose, left, top, rgb, alpha);
-    }
-
-    private static void vertex(VertexConsumer out, Matrix4f pose, float x, float y, int rgb, float alpha) {
-        out.vertex(pose, x, y, 0).color(rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255, Math.round(255 * alpha)).endVertex();
+    private static void vertex(VertexConsumer out, Matrix4f pose, float x, float y, float u, float v,
+                               float alpha) {
+        out.vertex(pose, -x, ART_HEIGHT - y, 0).color(255, 255, 255, Math.round(255 * alpha))
+                .uv(u, v).uv2(LightTexture.FULL_BRIGHT).endVertex();
     }
 
     private static void checkLevel(ClientLevel current) {
@@ -118,23 +123,34 @@ public class DetectionWarningRenderer {
         private int state;
         private float startFill;
         private long updatedAt;
+        private long noticingSince;
         private long lockedAt;
         private long removedAt = -1;
         private boolean missing;
 
         private void update(int next, long now) {
+            boolean noticing = next >= DetectionWarning.NOTICING;
+            boolean wasNoticing = state >= DetectionWarning.NOTICING;
+            boolean newNotice = noticing && (!wasNoticing || next < state || removedAt >= 0);
             missing = false;
+            boolean reappeared = removedAt >= 0;
             removedAt = -1;
-            if (state == next) return;
-            startFill = fill(now);
+            if (state == next && !newNotice && !reappeared) return;
+            startFill = noticing == wasNoticing && !newNotice && !reappeared && state != DetectionWarning.LOCKED
+                    ? fill(now) : 0;
+            if (newNotice) noticingSince = now;
             if (next == DetectionWarning.LOCKED) lockedAt = now;
             state = next;
             updatedAt = now;
         }
 
         private float fill(long now) {
+            boolean noticing = state >= DetectionWarning.NOTICING;
             float t = Mth.clamp((now - updatedAt) / (float) FILL_TIME, 0, 1);
-            return Mth.lerp(t, startFill, Math.min(state, DetectionWarning.MAX_PROGRESS) / (float) DetectionWarning.MAX_PROGRESS);
+            int progress = noticing ? state - DetectionWarning.NOTICING
+                    : Math.min(state, DetectionWarning.MAX_PROGRESS);
+            int maximum = noticing ? DetectionWarning.MAX_NOTICING_PROGRESS : DetectionWarning.MAX_PROGRESS;
+            return Mth.lerp(t, startFill, progress / (float) maximum);
         }
     }
 }

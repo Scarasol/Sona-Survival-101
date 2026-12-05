@@ -1,5 +1,6 @@
 package com.scarasol.sona.stealth;
 
+import com.scarasol.sona.util.CamouflageScore;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Mob;
@@ -14,10 +15,17 @@ import java.util.function.ToDoubleFunction;
 public class DetectionWarning {
     public static final int LOCKED = 255;
     public static final int MAX_PROGRESS = 254;
+    public static final int NOTICING = 256;
+    public static final int MAX_NOTICING_PROGRESS = 240;
     public static final int MAX_MARKERS = 48;
     private static final double SCAN_RANGE = 80;
 
     public record Marker(int entityId, int state) {}
+
+    public static List<Marker> collect(ServerPlayer player) {
+        return collect(player, mob -> CamouflageDetection.canAcquire(mob, player),
+                mob -> CamouflageScore.detectionRange(mob, player));
+    }
 
     public static List<Marker> collect(ServerPlayer player, Predicate<Mob> canAcquire, ToDoubleFunction<Mob> detectionRange) {
         var mobs = player.level().getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(SCAN_RANGE),
@@ -33,6 +41,8 @@ public class DetectionWarning {
             } else {
                 state = progress(distance, detectionRange.applyAsDouble(mob));
                 if (state < 0 || !mob.hasLineOfSight(player)) continue;
+                int noticing = CamouflageDetection.warningProgress(mob, player);
+                if (noticing >= 0) state = noticing;
             }
             if (!player.hasLineOfSight(mob)) continue;
             markers.add(new Marker(mob.getId(), state));

@@ -20,7 +20,7 @@ public record DetectionWarningPacket(ResourceLocation dimension, List<DetectionW
         buffer.writeVarInt(packet.markers.size());
         for (var marker : packet.markers) {
             buffer.writeVarInt(marker.entityId());
-            buffer.writeByte(marker.state());
+            buffer.writeVarInt(marker.state());
         }
     }
 
@@ -32,7 +32,12 @@ public record DetectionWarningPacket(ResourceLocation dimension, List<DetectionW
         }
         var markers = new ArrayList<DetectionWarning.Marker>(count);
         for (int i = 0; i < count; i++) {
-            markers.add(new DetectionWarning.Marker(buffer.readVarInt(), buffer.readUnsignedByte()));
+            int entityId = buffer.readVarInt();
+            int state = buffer.readVarInt();
+            if (state < 0 || state > DetectionWarning.NOTICING + DetectionWarning.MAX_NOTICING_PROGRESS) {
+                throw new IllegalArgumentException("Invalid detection marker state: " + state);
+            }
+            markers.add(new DetectionWarning.Marker(entityId, state));
         }
         return new DetectionWarningPacket(dimension, markers);
     }
