@@ -1,27 +1,54 @@
 package com.scarasol.sona.mixin;
 
-import com.scarasol.sona.configuration.CommonConfig;
-import com.scarasol.sona.manager.RotManager;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.scarasol.sona.manager.RotTransactions;
 import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.items.IItemHandler;
 import net.minecraftforge.items.ItemStackHandler;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
-import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
 
-@Mixin(ItemStackHandler.class)
+@Mixin(value = ItemStackHandler.class, remap = false)
 public abstract class ItemStackHandlerMixin {
+    @Inject(method = "getStackInSlot", at = @At("HEAD"))
+    private void sona$beforeRead(int slot, CallbackInfoReturnable<ItemStack> cir) {
+        RotTransactions.beforeHandlerAccess((IItemHandler) this, slot);
+    }
 
-    @Inject(method = "insertItem", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/ItemStack;grow(I)V"), locals = LocalCapture.CAPTURE_FAILSOFT)
-    private void onInsertItem(int slot, ItemStack stack, boolean simulate, CallbackInfoReturnable<ItemStack> cir, ItemStack existing, int limit, boolean reachedLimit){
-        if (CommonConfig.ROT_OPEN.get() && existing.isEdible() && RotManager.canBeRotten(existing)){
-            if (reachedLimit){
-                RotManager.rotWhenStack(existing, RotManager.getRot(existing), RotManager.getRot(stack), existing.getCount(), limit, RotManager.getRotSaveTime(stack));
-            }else {
-                RotManager.rotWhenStack(existing, RotManager.getRot(existing), RotManager.getRot(stack), existing.getCount(), stack.getCount(), RotManager.getRotSaveTime(stack));
-            }
-        }
+    @Inject(method = "getStackInSlot", at = @At("RETURN"))
+    private void sona$identifyRead(int slot, CallbackInfoReturnable<ItemStack> cir) {
+        RotTransactions.recordHandlerRead((IItemHandler) this, slot, cir.getReturnValue());
+    }
 
+    @Inject(method = "setStackInSlot", at = @At("HEAD"))
+    private void sona$beforeWrite(int slot, ItemStack stack, CallbackInfo ci) {
+        RotTransactions.beforeHandlerChange((IItemHandler) this, slot);
+    }
+
+    @Inject(method = "setStackInSlot", at = @At("RETURN"))
+    private void sona$afterWrite(int slot, ItemStack stack, CallbackInfo ci) {
+        RotTransactions.recordHandlerChange((IItemHandler) this, slot);
+    }
+
+    @Inject(method = "extractItem", at = @At("HEAD"))
+    private void sona$beforeExtract(int slot, int count, boolean simulate, CallbackInfoReturnable<ItemStack> cir) {
+        if (simulate) RotTransactions.beforeHandlerAccess((IItemHandler) this, slot);
+        else RotTransactions.beforeHandlerChange((IItemHandler) this, slot);
+    }
+
+    @Inject(method = "extractItem", at = @At("RETURN"))
+    private void sona$afterExtract(int slot, int count, boolean simulate, CallbackInfoReturnable<ItemStack> cir) {
+        if (!simulate) RotTransactions.recordExtraction((IItemHandler) this, slot, cir.getReturnValue());
+        if (!simulate) RotTransactions.recordHandlerChange((IItemHandler) this, slot);
+    }
+
+    @WrapMethod(method = "insertItem")
+    private ItemStack sona$insert(int slot, ItemStack stack, boolean simulate, Operation<ItemStack> original) {
+        return RotTransactions.runInsert((IItemHandler) this, slot, stack, simulate,
+                () -> original.call(slot, stack, simulate));
     }
 }

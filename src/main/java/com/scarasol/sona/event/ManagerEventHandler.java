@@ -33,7 +33,6 @@ import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.monster.Zombie;
 import net.minecraft.world.entity.npc.Villager;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
@@ -175,26 +174,12 @@ public class ManagerEventHandler {
 
     @SubscribeEvent
     public static void onOpen(PlayerContainerEvent.Open event) {
-        if (!CommonConfig.ROT_OPEN.get()) {
-            return;
-        }
-        AbstractContainerMenu abstractContainerMenu = event.getContainer();
-        if (abstractContainerMenu.slots.isEmpty()) {
-            return;
-        }
-        Player entity = event.getEntity();
-
-
-        RotManager.containerOpen(entity, abstractContainerMenu);
+        if (CommonConfig.ROT_OPEN.get()) RotManager.containerOpen(event.getEntity(), event.getContainer());
     }
 
     @SubscribeEvent
     public static void onClose(PlayerContainerEvent.Close event) {
-        if (!CommonConfig.ROT_OPEN.get()) {
-            return;
-        }
-        AbstractContainerMenu abstractContainerMenu = event.getContainer();
-        RotManager.rotTimeUpdate(abstractContainerMenu.slots, abstractContainerMenu.slots.size() - event.getEntity().getInventory().items.size(), event.getEntity().level().getGameTime());
+        if (CommonConfig.ROT_OPEN.get()) RotManager.containerClose(event.getEntity(), event.getContainer());
     }
 
     @SubscribeEvent

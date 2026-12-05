@@ -1,0 +1,22 @@
+{
+  "blend": { "func": "add", "srcrgb": "1", "dstrgb": "0" },
+  "vertex": "sona:infection_depth_fog",
+  "fragment": "sona:infection_depth_fog",
+  "attributes": [ "Position", "UV0", "Color" ],
+  "samplers": [
+    { "name": "SceneColor" },
+    { "name": "SceneDepth" }
+  ],
+  "uniforms": [
+    { "name": "ModelViewMat", "type": "matrix4x4", "count": 16, "values": [ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0 ] },
+    { "name": "ProjMat", "type": "matrix4x4", "count": 16, "values": [ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0 ] },
+    { "name": "InverseProjection", "type": "matrix4x4", "count": 16, "values": [ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0 ] },
+    { "name": "InverseViewRotation", "type": "matrix4x4", "count": 16, "values": [ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0 ] },
+    { "name": "CameraPosition", "type": "float", "count": 3, "values": [ 0.0, 0.0, 0.0 ] },
+    { "name": "FogColor", "type": "float", "count": 3, "values": [ 0.5, 0.5, 0.5 ] },
+    { "name": "FogWeight", "type": "float", "count": 1, "values": [ 0.0 ] },
+    { "name": "FogDistance", "type": "float", "count": 1, "values": [ 128.0 ] },
+    { "name": "SeaLevel", "type": "float", "count": 1, "values": [ 63.0 ] },
+    { "name": "Time", "type": "float", "count": 1, "values": [ 0.0 ] }
+  ]
+}

@@ -6,7 +6,6 @@ import com.mojang.blaze3d.vertex.VertexFormat;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.scarasol.sona.accessor.mixin.ILivingEntityAccessor;
-import com.scarasol.sona.client.renderer.AlphaVertexConsumer;
 import com.scarasol.sona.client.renderer.CamouflageRenderUtil;
 import com.scarasol.sona.client.renderer.SonaRenderType;
 import com.scarasol.sona.compat.ShaderCompatUtil;
@@ -49,6 +48,10 @@ public abstract class EntityRenderDispatcherMixin {
         boolean isShaderActive = ModList.get().isLoaded("oculus") && ShaderCompatUtil.isShaderActive();
 
         MultiBufferSource finalSource = renderType -> {
+            if (CamouflageRenderUtil.bypassesBufferAlpha()) {
+                return bufferSource.getBuffer(renderType);
+            }
+
             // 1. 安全放行非多边形渲染 (线条、碰撞箱等)
             if (renderType.mode() != VertexFormat.Mode.QUADS && renderType.mode() != VertexFormat.Mode.TRIANGLES) {
                 return bufferSource.getBuffer(renderType);
@@ -87,7 +90,8 @@ public abstract class EntityRenderDispatcherMixin {
             // 这些图层全部不属于 BLOCK 或 NEW_ENTITY，会直接忽略执行包装代码，杜绝渲染管线报错
 
             if (shouldWrap) {
-                return new AlphaVertexConsumer(bufferSource.getBuffer(targetType), CamouflageRenderUtil.itemAlpha(alpha));
+                RenderType wrappedType = targetType;
+                return CamouflageRenderUtil.withItemBufferAlpha(() -> bufferSource.getBuffer(wrappedType), alpha);
             }
 
             return bufferSource.getBuffer(renderType);

@@ -3,6 +3,7 @@ package com.scarasol.sona.mixin;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.scarasol.sona.init.SonaMobEffects;
+import com.scarasol.sona.util.CamouflageScore;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
@@ -25,14 +26,15 @@ public abstract class PiglinMixin extends AbstractPiglin implements CrossbowAtta
     @WrapOperation(method = "hurt", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/damagesource/DamageSource;getEntity()Lnet/minecraft/world/entity/Entity;"))
     private Entity warpLastHurtMob(DamageSource instance, Operation<Entity> operation) {
         if (instance.getEntity() instanceof LivingEntity livingEntity && instance.isIndirect()) {
-            if (livingEntity.hasEffect(SonaMobEffects.CAMOUFLAGE.get())) {
+            double score = CamouflageScore.getEffectiveScore(livingEntity);
+            if (score > 0) {
                 double distance = this.position().distanceTo(livingEntity.position());
                 if (livingEntity.hasEffect(SonaMobEffects.EXPOSURE.get())) {
                     double exposureRange = this.getAttributeValue(Attributes.FOLLOW_RANGE) * 0.3 * (livingEntity.getEffect(SonaMobEffects.EXPOSURE.get()).getAmplifier() + 1);
                     if (exposureRange > distance)
                         return operation.call(instance);
                 }
-                double range = this.getAttributeValue(Attributes.FOLLOW_RANGE) * (1 / Math.pow(2, livingEntity.getEffect(SonaMobEffects.CAMOUFLAGE.get()).getAmplifier() + 1));
+                double range = this.getAttributeValue(Attributes.FOLLOW_RANGE) * CamouflageScore.rangeMultiplier(score);
                 if (distance > range) {
                     return null;
                 }

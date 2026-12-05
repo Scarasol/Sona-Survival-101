@@ -20,21 +20,23 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.material.FogType;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.api.distmarker.OnlyIn;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
-import net.minecraftforge.client.event.RenderGuiEvent;
+import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraftforge.event.level.LevelEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.ModList;
 import net.minecraftforge.fml.common.Mod;
 import org.joml.Matrix4f;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL30;
 
 /**
- * Shader-pack-only infection grading. This runs after the world and shader pack
- * final pass, but before GUI and screen-space spores.
+ * Shader-pack-only fog, applied after the shader pack's final world pass.
  */
 @OnlyIn(Dist.CLIENT)
 @Mod.EventBusSubscriber(value = Dist.CLIENT)
@@ -47,10 +49,14 @@ public class InfectionShaderPostRenderer {
     private static boolean infectionPostLogged;
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
-    public static void onRenderShaderPost(RenderGuiEvent.Pre event) {
+    public static void onRenderShaderPost(RenderLevelStageEvent event) {
+        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL) {
+            return;
+        }
         Minecraft minecraft = Minecraft.getInstance();
         ClientLevel level = minecraft.level;
-        if (level == null || !ModList.get().isLoaded("oculus") || !ShaderCompatUtil.isShaderActive() || !InfectionManager.canChunkInfection(level)) {
+        if (level == null || !ModList.get().isLoaded("oculus") || !ShaderCompatUtil.isShaderActive()
+                || !InfectionManager.canChunkInfection(level) || event.getCamera().getFluidInCamera() != FogType.NONE) {
             return;
         }
 
@@ -59,7 +65,7 @@ public class InfectionShaderPostRenderer {
             return;
         }
 
-        Vec3 cameraPos = minecraft.gameRenderer.getMainCamera().getPosition();
+        Vec3 cameraPos = event.getCamera().getPosition();
         double infectionLevel = InfectionManager.getAveZoneInfectionInRender(level, cameraPos);
         float weight = getCurrentPostWeight(infectionLevel);
         if (weight <= 0.001F) {
@@ -69,6 +75,10 @@ public class InfectionShaderPostRenderer {
         Vec3 color = getCurrentPostColor(level, cameraPos);
         if (color == null) {
             return;
+        }
+        Vec3 skyColor = InfectionManager.getInfectionChunkSkyColor(Vec3.ZERO, cameraPos, level);
+        if (skyColor == null) {
+            skyColor = color;
         }
 
         RenderTarget mainTarget = minecraft.getMainRenderTarget();
@@ -82,7 +92,10 @@ public class InfectionShaderPostRenderer {
         }
 
         copyMainTarget(mainTarget, infectionPostTarget);
-        renderShaderPost(mainTarget, infectionPostTarget, shader, color, weight, (float) infectionLevel, level.getGameTime() + minecraft.getFrameTime());
+        Matrix4f inverseProjection = new Matrix4f(event.getProjectionMatrix()).invert();
+        Matrix4f inverseViewRotation = new Matrix4f().set(RenderSystem.getInverseViewRotationMatrix());
+        renderShaderPost(mainTarget, infectionPostTarget, shader, color, skyColor, cameraPos, weight,
+                level.getSeaLevel(), level.getGameTime() + event.getPartialTick(), inverseProjection, inverseViewRotation);
     }
 
     @SubscribeEvent
@@ -158,6 +171,9 @@ public class InfectionShaderPostRenderer {
         releasePostTarget();
         infectionPostTarget = new TextureTarget(width, height, true, Minecraft.ON_OSX);
         infectionPostTarget.setFilterMode(9728);
+        GlStateManager._bindTexture(infectionPostTarget.getColorTextureId());
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR_MIPMAP_LINEAR);
+        GlStateManager._bindTexture(0);
     }
 
     private static void copyMainTarget(RenderTarget mainTarget, TextureTarget copyTarget) {
@@ -166,12 +182,15 @@ public class InfectionShaderPostRenderer {
         GlStateManager._glBindFramebuffer(36008, mainTarget.frameBufferId);
         GlStateManager._bindTexture(copyTarget.getColorTextureId());
         GlStateManager._glCopyTexSubImage2D(3553, 0, 0, 0, 0, 0, copyTarget.width, copyTarget.height);
+        GL30.glGenerateMipmap(GL11.GL_TEXTURE_2D);
         GlStateManager._bindTexture(0);
         GlStateManager._glBindFramebuffer(36008, 0);
         mainTarget.bindWrite(true);
     }
 
-    private static void renderShaderPost(RenderTarget mainTarget, TextureTarget copyTarget, ShaderInstance shader, Vec3 color, float weight, float infectionLevel, float time) {
+    private static void renderShaderPost(RenderTarget mainTarget, TextureTarget copyTarget, ShaderInstance shader,
+                                         Vec3 color, Vec3 skyColor, Vec3 cameraPos, float weight, float seaLevel, float time,
+                                         Matrix4f inverseProjection, Matrix4f inverseViewRotation) {
         mainTarget.bindWrite(true);
 
         RenderSystem.disableDepthTest();
@@ -199,9 +218,13 @@ public class InfectionShaderPostRenderer {
         shader.setSampler("SceneColor", copyTarget.getColorTextureId());
         shader.setSampler("SceneDepth", copyTarget.getDepthTextureId());
         setUniform(shader.getUniform("InfectionColor"), (float) color.x, (float) color.y, (float) color.z);
+        setUniform(shader.getUniform("InfectionSkyColor"), (float) skyColor.x, (float) skyColor.y, (float) skyColor.z);
+        setUniform(shader.getUniform("CameraPosition"), (float) cameraPos.x, (float) cameraPos.y, (float) cameraPos.z);
         setUniform(shader.getUniform("InfectionWeight"), weight);
-        setUniform(shader.getUniform("InfectionLevel"), infectionLevel);
+        setUniform(shader.getUniform("SeaLevel"), seaLevel);
         setUniform(shader.getUniform("Time"), time);
+        setUniform(shader.getUniform("InverseProjection"), inverseProjection);
+        setUniform(shader.getUniform("InverseViewRotation"), inverseViewRotation);
         setUniform(shader.MODEL_VIEW_MATRIX, RenderSystem.getModelViewMatrix());
         setUniform(shader.PROJECTION_MATRIX, RenderSystem.getProjectionMatrix());
         if (shader.COLOR_MODULATOR != null) {

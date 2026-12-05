@@ -10,6 +10,7 @@ import com.scarasol.sona.mixin.TextureStateShardAccessor;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.tacz.guns.client.model.BedrockAttachmentModel;
 import com.tacz.guns.client.model.functional.AttachmentRender;
+import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderStateShard;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.resources.ResourceLocation;
@@ -25,10 +26,10 @@ import java.util.Optional;
 public abstract class TACZAttachmentRenderMixin {
 
     @WrapOperation(
-            method = "lambda$renderAttachment$0",
+            method = {"lambda$renderAttachment$1", "renderSlotAdapter", "renderVariantOverlay"},
             at = @At(
                     value = "INVOKE",
-                    target = "Lcom/tacz/guns/client/model/BedrockAttachmentModel;render(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/world/item/ItemDisplayContext;Lnet/minecraft/client/renderer/RenderType;II)V"
+                    target = "Lcom/tacz/guns/client/model/BedrockAttachmentModel;render(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/world/item/ItemDisplayContext;Lnet/minecraft/client/renderer/RenderType;IIFLnet/minecraft/client/renderer/MultiBufferSource;)V"
             ),
             require = 1,
             remap = false
@@ -42,9 +43,11 @@ public abstract class TACZAttachmentRenderMixin {
             RenderType renderType,
             int light,
             int overlay,
+            float alpha,
+            MultiBufferSource bufferSource,
             Operation<Void> original
     ) {
-        original.call(instance, attachment, gun, poseStack, transformType, sona$selectCamouflageRenderType(renderType), light, overlay);
+        original.call(instance, attachment, gun, poseStack, transformType, sona$selectCamouflageRenderType(renderType), light, overlay, alpha, bufferSource);
     }
 
     private static RenderType sona$selectCamouflageRenderType(RenderType originalRenderType) {

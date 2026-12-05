@@ -3,6 +3,7 @@ package com.scarasol.sona.network;
 import com.scarasol.sona.manager.RotManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.network.NetworkEvent;
 
@@ -43,24 +44,27 @@ public class RotPacket{
     }
 
     public static void handler(RotPacket msg, Supplier<NetworkEvent.Context> context) {
-        context.get().enqueueWork(() -> {
-            if (msg != null) {
-                context.get().enqueueWork(() -> {
-                    if (!context.get().getDirection().getReceptionSide().isServer()){
-                        ItemStack itemStack;
-                        if (msg.isInventory()){
-                            itemStack = Minecraft.getInstance().player.getInventory().getItem(msg.getSlotInt());
-                        }else {
-                            itemStack = Minecraft.getInstance().player.containerMenu.slots.get(msg.getSlotInt()).getItem();
-                        }
-                        RotManager.putRot(itemStack, msg.getRotValue());
-                        if (!msg.isInventory()){
-                            Minecraft.getInstance().player.containerMenu.slots.get(msg.getSlotInt()).setChanged();
-                        }
-                    }
-                });
-            }
-        });
-        context.get().setPacketHandled(true);
+        NetworkEvent.Context ctx = context.get();
+        if (!ctx.getDirection().getReceptionSide().isServer()) {
+            ctx.enqueueWork(() -> {
+                var player = Minecraft.getInstance().player;
+                if (player == null) return;
+                ItemStack stack;
+                if (msg.isInventory()) {
+                    Inventory inventory = player.getInventory();
+                    int index = msg.getSlotInt();
+                    if (index < 0 || index >= inventory.getContainerSize()) return;
+                    stack = inventory.getItem(index);
+                } else {
+                    var menu = player.containerMenu;
+                    int index = msg.getSlotInt();
+                    if (index < 0 || index >= menu.slots.size()) return;
+                    stack = menu.slots.get(index).getItem();
+                    menu.slots.get(index).setChanged();
+                }
+                if (!stack.isEmpty()) RotManager.putRot(stack, msg.getRotValue());
+            });
+        }
+        ctx.setPacketHandled(true);
     }
 }

@@ -12,6 +12,8 @@ import com.scarasol.sona.init.SonaMobEffects;
 import com.scarasol.sona.manager.InjuryManager;
 import com.scarasol.sona.manager.InfectionManager;
 import com.scarasol.sona.manager.SoundManager;
+import com.scarasol.sona.util.CamouflageOpacity;
+import com.scarasol.sona.util.CamouflageScore;
 import com.scarasol.sona.util.ServerRenderEmitter;
 import net.minecraft.client.Minecraft;
 import net.minecraft.nbt.CompoundTag;
@@ -82,7 +84,7 @@ public abstract class LivingEntityMixin extends Entity implements ILivingEntityA
     private static final EntityDataAccessor<Float> BANDAGE_LEVEL = SynchedEntityData.defineId(LivingEntity.class, EntityDataSerializers.FLOAT);
 
     @Unique
-    private static final EntityDataAccessor<Integer> CAMOUFLAGE_AMPLIFIER = SynchedEntityData.defineId(LivingEntity.class, EntityDataSerializers.INT);
+    private static final EntityDataAccessor<Float> CAMOUFLAGE_SCORE = SynchedEntityData.defineId(LivingEntity.class, EntityDataSerializers.FLOAT);
 
     @Unique
     private static final EntityDataAccessor<Integer> EXPOSURE_AMPLIFIER = SynchedEntityData.defineId(LivingEntity.class, EntityDataSerializers.INT);
@@ -142,14 +144,14 @@ public abstract class LivingEntityMixin extends Entity implements ILivingEntityA
 
     @Override
     @Unique
-    public void setCamouflageAmplifier(int camouflageAmplifier) {
-        this.entityData.set(CAMOUFLAGE_AMPLIFIER, camouflageAmplifier);
+    public void setCamouflageScore(float score) {
+        this.entityData.set(CAMOUFLAGE_SCORE, score);
     }
 
     @Override
     @Unique
-    public int getCamouflageAmplifier() {
-        return this.entityData.get(CAMOUFLAGE_AMPLIFIER);
+    public float getCamouflageScore() {
+        return this.entityData.get(CAMOUFLAGE_SCORE);
     }
 
     @Override
@@ -215,13 +217,9 @@ public abstract class LivingEntityMixin extends Entity implements ILivingEntityA
     @Unique
     @OnlyIn(Dist.CLIENT)
     public float getCamouflageAlpha() {
-        int amplifier = getCamouflageAmplifier();
-        if (amplifier > 0) {
-            double distSqr = Minecraft.getInstance().player.distanceToSqr(this);
-            double maxDist = 10 + 22D / amplifier;
-            double maxDistSqr = maxDist * maxDist;
-            double t = Math.min(Math.max((distSqr - 64) / (maxDistSqr - 64), 0), 1);
-            return (float) ((1 - t) * (1 - t));
+        float score = getCamouflageScore();
+        if (score > 0) {
+            return CamouflageOpacity.entityAlpha(Minecraft.getInstance().player.distanceToSqr(this), score / 28.0);
         }
         return 1;
     }
@@ -240,7 +238,7 @@ public abstract class LivingEntityMixin extends Entity implements ILivingEntityA
         this.entityData.define(INFECTION_LEVEL, 0F);
         this.entityData.define(INJURY_LEVEL, 100F);
         this.entityData.define(BANDAGE_LEVEL, 0F);
-        this.entityData.define(CAMOUFLAGE_AMPLIFIER, 0);
+        this.entityData.define(CAMOUFLAGE_SCORE, 0F);
         this.entityData.define(EXPOSURE_AMPLIFIER, -1);
         this.entityData.define(INFECTION_LAYER, false);
     }
@@ -281,8 +279,9 @@ public abstract class LivingEntityMixin extends Entity implements ILivingEntityA
 
     @WrapOperation(method = "hurt", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/damagesource/DamageSource;getEntity()Lnet/minecraft/world/entity/Entity;"))
     private Entity warpLastHurtMob(DamageSource instance, Operation<Entity> operation) {
-        if (instance.getEntity() instanceof LivingEntity livingEntity && livingEntity.getAttribute(Attributes.FOLLOW_RANGE) != null && this.getAttribute(Attributes.FOLLOW_RANGE) != null && instance.isIndirect()) {
-            if (livingEntity.hasEffect(SonaMobEffects.CAMOUFLAGE.get())) {
+        if (instance.getEntity() instanceof LivingEntity livingEntity && this.getAttribute(Attributes.FOLLOW_RANGE) != null && instance.isIndirect()) {
+            double score = CamouflageScore.getEffectiveScore(livingEntity);
+            if (score > 0) {
                 double distance = this.position().distanceTo(livingEntity.position());
                 if (livingEntity.hasEffect(SonaMobEffects.EXPOSURE.get())) {
                     double exposureRange = this.getAttributeValue(Attributes.FOLLOW_RANGE) * 0.3 * (livingEntity.getEffect(SonaMobEffects.EXPOSURE.get()).getAmplifier() + 1);
@@ -290,7 +289,7 @@ public abstract class LivingEntityMixin extends Entity implements ILivingEntityA
                         return operation.call(instance);
                     }
                 }
-                double range = this.getAttributeValue(Attributes.FOLLOW_RANGE) * (1 / Math.pow(2, livingEntity.getEffect(SonaMobEffects.CAMOUFLAGE.get()).getAmplifier() + 1));
+                double range = this.getAttributeValue(Attributes.FOLLOW_RANGE) * CamouflageScore.rangeMultiplier(score);
                 if (distance > range) {
                     return null;
                 }
@@ -333,12 +332,7 @@ public abstract class LivingEntityMixin extends Entity implements ILivingEntityA
         }
         long gameTime = level().getGameTime() + getId();
         if (level() instanceof ServerLevel) {
-            if (hasEffect(SonaMobEffects.CAMOUFLAGE.get())) {
-                int amplifier = getEffect(SonaMobEffects.CAMOUFLAGE.get()).getAmplifier() + 1;
-                setCamouflageAmplifier(amplifier);
-            } else {
-                setCamouflageAmplifier(0);
-            }
+            setCamouflageScore((float) CamouflageScore.getEffectiveScore((LivingEntity) (Object) this));
             if (hasEffect(SonaMobEffects.EXPOSURE.get())) {
                 setExposureAmplifier(getEffect(SonaMobEffects.EXPOSURE.get()).getAmplifier());
             } else {

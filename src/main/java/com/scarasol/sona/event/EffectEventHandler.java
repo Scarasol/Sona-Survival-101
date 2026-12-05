@@ -8,6 +8,7 @@ import com.scarasol.sona.configuration.CommonConfig;
 import com.scarasol.sona.entity.SoundDecoy;
 import com.scarasol.sona.event.SonaEventHooks;
 import com.scarasol.sona.init.SonaMobEffects;
+import com.scarasol.sona.util.CamouflageScore;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
@@ -42,13 +43,15 @@ public class EffectEventHandler {
         }
         if (lookingEntity instanceof Mob entity_buffer) {
             LivingEntity originalTarget = entity_buffer.getTarget();
-            BlockPos targetPos = BlockPos.containing(livingEntity.getX(), livingEntity.getY(), livingEntity.getZ());
-            BlockPos mobPos = BlockPos.containing(entity_buffer.getX(), entity_buffer.getY(), entity_buffer.getZ());
+            if (originalTarget != livingEntity && !CamouflageScore.canAcquire(entity_buffer, livingEntity)) {
+                event.modifyVisibility(0);
+                return;
+            }
             if (SonaEventHooks.shouldCheckNeutrality(entity_buffer, livingEntity)) {
                 return;
             }
             if (entity_buffer instanceof Enemy && !(entity_buffer instanceof NeutralMob) && !(livingEntity instanceof SoundDecoy) && livingEntity.hasEffect(SonaMobEffects.EXPOSURE.get()) && (originalTarget == null || !originalTarget.isAlive())) {
-                double distance = targetPos.distSqr(mobPos);
+                double distance = entity_buffer.distanceToSqr(livingEntity);
                 double range = Math.pow(entity_buffer.getAttributeValue(Attributes.FOLLOW_RANGE) * (livingEntity.getEffect(SonaMobEffects.EXPOSURE.get()).getAmplifier() + 1) * 0.3, 2);
                 if (distance < range && !livingEntity.isAlliedTo(entity_buffer)) {
                     if (!(livingEntity instanceof Player player) || !player.getAbilities().instabuild) {
@@ -57,9 +60,10 @@ public class EffectEventHandler {
                     }
                 }
             }
-            if (livingEntity.hasEffect(SonaMobEffects.CAMOUFLAGE.get()) && !livingEntity.equals(originalTarget)) {
-                double distance = targetPos.distSqr(mobPos);
-                double range = Math.pow(entity_buffer.getAttributeValue(Attributes.FOLLOW_RANGE) * (1 / Math.pow(2, livingEntity.getEffect(SonaMobEffects.CAMOUFLAGE.get()).getAmplifier() + 1)), 2);
+            double score = CamouflageScore.getEffectiveScore(livingEntity);
+            if (score > 0 && !livingEntity.equals(originalTarget)) {
+                double distance = entity_buffer.distanceToSqr(livingEntity);
+                double range = Math.pow(CamouflageScore.camouflageRange(entity_buffer, livingEntity), 2);
                 if (distance > range) {
                     event.modifyVisibility(0);
                 }
@@ -68,19 +72,21 @@ public class EffectEventHandler {
     }
 
     @SubscribeEvent
-    public void summonAid(ZombieEvent.SummonAidEvent event) {
+    public static void summonAid(ZombieEvent.SummonAidEvent event) {
         LivingEntity attacker = event.getAttacker();
         Zombie zombie = event.getEntity();
-        if (zombie.getLastDamageSource() != null && zombie.getLastDamageSource().isIndirect()) {
-            if (attacker.hasEffect(SonaMobEffects.CAMOUFLAGE.get())) {
+        if (attacker != null && zombie.getLastDamageSource() != null && zombie.getLastDamageSource().isIndirect()) {
+            double score = CamouflageScore.getEffectiveScore(attacker);
+            if (score > 0) {
                 double distance = zombie.position().distanceTo(attacker.position());
                 if (attacker.hasEffect(SonaMobEffects.EXPOSURE.get())) {
                     double exposureRange = zombie.getAttributeValue(Attributes.FOLLOW_RANGE) * 0.3 * (attacker.getEffect(SonaMobEffects.EXPOSURE.get()).getAmplifier() + 1);
                     if (exposureRange > distance) {
                         event.setResult(Event.Result.ALLOW);
+                        return;
                     }
                 }
-                double range = zombie.getAttributeValue(Attributes.FOLLOW_RANGE) * (1 / Math.pow(2, attacker.getEffect(SonaMobEffects.CAMOUFLAGE.get()).getAmplifier() + 1));
+                double range = zombie.getAttributeValue(Attributes.FOLLOW_RANGE) * CamouflageScore.rangeMultiplier(score);
                 if (distance > range) {
                     event.setResult(Event.Result.DENY);
                 }

@@ -1,5 +1,6 @@
 package com.scarasol.sona.manager;
 
+import com.scarasol.sona.accessor.mixin.IRotLiveMenu;
 import com.scarasol.sona.configuration.CommonConfig;
 import com.scarasol.sona.init.SonaSounds;
 import com.scarasol.sona.network.NetworkHandler;
@@ -9,7 +10,11 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.particles.SimpleParticleType;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
@@ -18,10 +23,11 @@ import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.SlotAccess;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.PlayerEnderChestContainer;
+import net.minecraft.world.inventory.ResultContainer;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -34,24 +40,164 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.Random;
+import java.util.HashSet;
+import java.util.Set;
 
 public class RotManager {
+    private static volatile Boolean stackable;
+    private static final ThreadLocal<InventoryTick> INVENTORY_TICK = new ThreadLocal<>();
 
+    private record InventoryTick(Inventory inventory, ItemStack stack, int slot) {}
 
-    public static void rotWhenStack(ItemStack itemStack, double rotValue1, double rotValue2, int count1, int count2, long saveTime) {
-        if (itemStack.isEdible() && count2 > 0) {
-            double rotValue = (rotValue1 * count1 + rotValue2 * count2) / (count1 + count2);
-            putRot(itemStack, rotValue);
-            putRotSaveTime(itemStack, Math.max(Math.min(getRotSaveTime(itemStack), saveTime), 0));
+    public static void runInventoryTick(Inventory inventory, ItemStack stack, int slot, Runnable action) {
+        InventoryTick previous = INVENTORY_TICK.get();
+        INVENTORY_TICK.set(new InventoryTick(inventory, stack, slot));
+        try {
+            action.run();
+        } finally {
+            if (previous == null) INVENTORY_TICK.remove();
+            else INVENTORY_TICK.set(previous);
         }
+    }
+
+    public static boolean isRotStackable() {
+        Boolean value = stackable;
+        if (value == null) {
+            synchronized (RotManager.class) {
+                value = stackable;
+                if (value == null) {
+                    try {
+                        value = CommonConfig.ROT_STACKABLE.get();
+                    } catch (IllegalStateException unavailable) {
+                        value = CommonConfig.ROT_STACKABLE.getDefault();
+                    }
+                    stackable = value;
+                }
+            }
+        }
+        return value;
+    }
+
+    public static boolean isRotField(String name) {
+        return "RotValue".equals(name) || "RotSaveTime".equals(name) || "RotMultiplier".equals(name);
+    }
+
+    public static boolean tagsEqual(Tag first, Tag second, boolean relaxed) {
+        if (first == second) return true;
+        if (first == null || second == null || first.getId() != second.getId()) return false;
+        if (first instanceof CompoundTag a && second instanceof CompoundTag b) {
+            int count = 0;
+            for (String key : a.getAllKeys()) {
+                if (relaxed && isRotField(key) && isRotStackable()) continue;
+                if (!b.contains(key) || !tagsEqual(a.get(key), b.get(key), relaxed)) return false;
+                count++;
+            }
+            int otherCount = 0;
+            for (String key : b.getAllKeys()) {
+                if (!(relaxed && isRotField(key) && isRotStackable())) otherCount++;
+            }
+            return count == otherCount;
+        }
+        if (first instanceof ListTag a && second instanceof ListTag b) {
+            if (a.size() != b.size()) return false;
+            for (int i = 0; i < a.size(); i++) {
+                if (!tagsEqual(a.get(i), b.get(i), relaxed)) return false;
+            }
+            return true;
+        }
+        return first.equals(second);
+    }
+
+    public static int tagHash(Tag tag, boolean relaxed) {
+        if (tag == null) return 0;
+        if (tag instanceof CompoundTag compound) {
+            int hash = 0;
+            for (String key : compound.getAllKeys()) {
+                if (relaxed && isRotField(key) && isRotStackable()) continue;
+                hash += key.hashCode() ^ tagHash(compound.get(key), relaxed);
+            }
+            return hash;
+        }
+        if (tag instanceof ListTag list) {
+            int hash = 1;
+            for (Tag child : list) hash = 31 * hash + tagHash(child, relaxed);
+            return hash;
+        }
+        return tag.hashCode();
+    }
+
+    public static boolean sameFullStack(ItemStack first, ItemStack second) {
+        if (first == second) return true;
+        if (first.isEmpty() || second.isEmpty()) return first.isEmpty() && second.isEmpty();
+        return first.getItem() == second.getItem() && first.getCount() == second.getCount()
+                && tagsEqual(first.getTag(), second.getTag(), false) && first.areCapsCompatible(second);
+    }
+
+    public static boolean sameSharedStack(ItemStack first, ItemStack second) {
+        if (first.isEmpty() || second.isEmpty()) return first.isEmpty() && second.isEmpty();
+        return first.getItem() == second.getItem() && first.getCount() == second.getCount()
+                && tagsEqual(first.getShareTag(), second.getShareTag(), false);
+    }
+
+    public static boolean sameGroup(ItemStack first, ItemStack second) {
+        if (first.isEmpty() || second.isEmpty() || first.getItem() != second.getItem()
+                || !first.areCapsCompatible(second)) return false;
+        CompoundTag a = first.getTag();
+        CompoundTag b = second.getTag();
+        boolean relaxed = isRotStackable() && isRotTracked(first) && isRotTracked(second);
+        if (a != null && a.getAllKeys().stream().allMatch(key -> relaxed && isRotField(key))) a = null;
+        if (b != null && b.getAllKeys().stream().allMatch(key -> relaxed && isRotField(key))) b = null;
+        return tagsEqual(a, b, relaxed);
+    }
+
+    public static void applyMergedRot(ItemStack targetStack, ItemStack targetBeforeStack, ItemStack sourceStack, int acceptedCount) {
+        if (!CommonConfig.ROT_OPEN.get() || acceptedCount <= 0 || !isRotTracked(targetStack) || !isRotTracked(sourceStack)) {
+            return;
+        }
+        applyMergedRot(targetStack, targetBeforeStack, targetBeforeStack.getCount(), sourceStack, acceptedCount);
+    }
+
+    // ZombieKit 2.1.8 still links this signature; its packaging transaction accounts for the result.
+    public static void rotWhenStack(ItemStack stack, double oldRot, double inputRot, int oldCount, int accepted, long gameTime) {
+    }
+
+    static void applyMergedRot(ItemStack target, ItemStack previous, int previousCount, ItemStack source, int accepted) {
+        if (previousCount <= 0) {
+            putRot(target, getRot(source));
+            putRotSaveTime(target, Math.max(getRotSaveTime(source), 0));
+            return;
+        }
+        double rot = (getRot(previous) * previousCount + getRot(source) * accepted) / (previousCount + accepted);
+        long time = mergeRotSaveTime(getRotSaveTime(previous), getRotSaveTime(source));
+        putRot(target, rot);
+        putRotSaveTime(target, time);
+    }
+
+    public static long mergeRotSaveTime(long first, long second) {
+        if (first <= 0) {
+            return Math.max(second, 0);
+        }
+        if (second <= 0) {
+            return first;
+        }
+        return Math.min(first, second);
+    }
+
+    public static boolean isRotTracked(ItemStack itemStack) {
+        return !itemStack.isEmpty() && itemStack.isEdible() && canBeRotten(itemStack);
+    }
+
+    public static boolean isRotTracked(Item item) {
+        return item != null && item.isEdible() && canBeRotten(item);
     }
 
     public static void putRot(ItemStack itemStack, double rotValue) {
         itemStack.getOrCreateTag().putDouble("RotValue", rotValue);
+        RotTransactions.recordExplicitRot(itemStack);
     }
 
     public static double getRot(ItemStack itemStack) {
-        return itemStack.getOrCreateTag().getDouble("RotValue");
+        return itemStack.getTag() == null ? 0 : itemStack.getTag().getDouble("RotValue");
     }
 
     public static void addRot(ItemStack itemStack, double addition) {
@@ -81,12 +227,51 @@ public class RotManager {
         return multiplier;
     }
 
+    private static double observedMultiplier(ItemStack stack) {
+        double multiplier = stack.getTag() == null ? 0 : stack.getTag().getDouble("RotMultiplier");
+        if (multiplier == 0) multiplier = initMultiplier(stack);
+        return isWarped(stack) ? multiplier * CommonConfig.WARPED_WEIGHT.get() : multiplier;
+    }
+
+    public static double observedRate(ItemStack stack, Object owner, Inventory inventory, Level level) {
+        if (inventory != null) {
+            double temperature = CommonConfig.ROT_TEMPERATURE.get()
+                    ? inventory.player.level().getBiome(inventory.player.getOnPos()).value().getBaseTemperature() / 2 + 0.6
+                    : 1;
+            return rotRate(stack, temperature, 1);
+        }
+        if (owner instanceof BlockEntity block && block.getLevel() != null) {
+            return rotRate(stack, containerTemperature(block.getLevel(), block.getBlockPos()),
+                    getContainerMultiplier(block.getLevel(), block.getBlockPos()));
+        }
+        if (owner instanceof PlayerEnderChestContainer && level != null) {
+            return rotRate(stack, 1, getContainerMultiplier(level, null));
+        }
+        return Double.NaN;
+    }
+
+    private static double rotRate(ItemStack stack, double temperature, double containerMultiplier) {
+        if (containerMultiplier <= 0) return 0;
+        int cycle = Math.max((int) (1680 / temperature / observedMultiplier(stack) / containerMultiplier), 1);
+        return CommonConfig.ROT_WEIGHT.get() / cycle;
+    }
+
+    private static double containerTemperature(Level level, BlockPos pos) {
+        BlockEntity block = level.getBlockEntity(pos);
+        if (block == null || !CommonConfig.ROT_TEMPERATURE.get()
+                || CommonConfig.findIndex(ForgeRegistries.BLOCK_ENTITY_TYPES.getKey(block.getType()).toString(),
+                CommonConfig.ROT_TEMPERATURE_WHITELIST.get()) != -1) return 1;
+        double height = pos.getY() < 0 ? 0.5 : pos.getY() < 30 ? 0.7 : pos.getY() < 60 ? 0.9 : 1;
+        return height * (level.getBiome(pos).value().getBaseTemperature() / 2 + 0.6);
+    }
+
     public static void putRotSaveTime(ItemStack itemStack, long gameTime) {
         itemStack.getOrCreateTag().putLong("RotSaveTime", gameTime);
+        RotTransactions.recordExplicitRot(itemStack);
     }
 
     public static long getRotSaveTime(ItemStack itemStack) {
-        return itemStack.getOrCreateTag().getLong("RotSaveTime");
+        return itemStack.getTag() == null ? 0 : itemStack.getTag().getLong("RotSaveTime");
     }
 
     public static void putWarp(ItemStack itemStack, boolean warped) {
@@ -94,7 +279,7 @@ public class RotManager {
     }
 
     public static boolean isWarped(ItemStack itemStack) {
-        return itemStack.getOrCreateTag().getBoolean("Warped");
+        return itemStack.getTag() != null && itemStack.getTag().getBoolean("Warped");
     }
 
     public static double initMultiplier(ItemStack itemStack) {
@@ -189,154 +374,147 @@ public class RotManager {
         NetworkHandler.PACKET_HANDLER.send(PacketDistributor.PLAYER.with(() -> player), new RotPacket(rotValue, slot, flag));
     }
 
-    public static void containerOpen(Player player, AbstractContainerMenu abstractContainerMenu) {
-        double containerMultiplier = 1;
-        double temperature = 1;
-        BlockPos blockPos = SonaBlockUtil.tryFindContainerBlockPos(abstractContainerMenu);
-        if (blockPos == null) {
-            if (abstractContainerMenu.slots.get(0).container instanceof PlayerEnderChestContainer) {
-                containerMultiplier = RotManager.getContainerMultiplier(player.level(), null);
-            }
-        }else {
-
-            double height = blockPos.getY();
-            containerMultiplier = RotManager.getContainerMultiplier(player.level(), blockPos);
-            Level level = player.level();
-            BlockEntity blockEntity = level.getBlockEntity(blockPos);
-            if (blockEntity != null && CommonConfig.ROT_TEMPERATURE.get() && CommonConfig.findIndex(ForgeRegistries.BLOCK_ENTITY_TYPES.getKey(blockEntity.getType()).toString(), CommonConfig.ROT_TEMPERATURE_WHITELIST.get()) == -1) {
-                if (height < 0) {
-                    temperature = 0.5;
-                } else if (height < 30) {
-                    temperature = 0.7;
-                } else if (height < 60) {
-                    temperature = 0.9;
-                }
-                temperature = temperature * (level.getBiome(blockPos).value().getBaseTemperature() / 2 + 0.6);
-            }
-        }
-        if (containerMultiplier != 0 && player instanceof ServerPlayer serverPlayer) {
-            RotManager.rotInContainer(serverPlayer, abstractContainerMenu.slots, abstractContainerMenu.slots.size() - serverPlayer.getInventory().items.size(), containerMultiplier, serverPlayer.level().getGameTime(), temperature);
-        }
-    }
-
-    public static void rotInContainer(ServerPlayer serverPlayer, List<Slot> slots, int size, double containerMultiplier, long gameTime, double temperature) {
-        for (int i = 0; i < size; i++) {
-            Slot slot = slots.get(i);
-            ItemStack itemStack = slot.getItem().copy();
-            if (itemStack.isEdible() && canBeRotten(itemStack)) {
-                long saveTime = getRotSaveTime(itemStack);
-                if (saveTime == 0) continue;
-                double rotValue = getRot(itemStack);
-                int cycle = 1680;
-                cycle = Math.max((int) (cycle / temperature / getMultiplier(itemStack) / containerMultiplier), 1);
-                double rotAddition = (gameTime - saveTime) / cycle;
-                rotAddition = rotAddition * CommonConfig.ROT_WEIGHT.get();
-                if (rotValue + rotAddition >= 100) {
-                    rotten(itemStack, null, slot);
-                } else {
-                    addActualRot(itemStack, rotAddition);
-                    slot.set(itemStack);
-                    syncRotValue(getRot(itemStack), i, false, serverPlayer);
-                    slot.setChanged();
-                }
+    public static void containerOpen(Player player, AbstractContainerMenu menu) {
+        if (player instanceof ServerPlayer serverPlayer) {
+            boolean metadataWrite = settleMenu(serverPlayer, menu, true);
+            if (serverPlayer.containerMenu == menu) {
+                // The receiving oven menu applies slot stacks through setters, so restore its data afterward.
+                menu.broadcastChanges();
+                if (metadataWrite && menu instanceof IRotLiveMenu liveMenu) liveMenu.sona$syncData(serverPlayer);
             }
         }
     }
 
-    public static void rotTimeUpdate(List<Slot> slots, int size, long gameTime) {
-        for (int i = 0; i < size; i++) {
-            Slot slot = slots.get(i);
-            ItemStack itemStack = slot.getItem();
-            if (itemStack.isEdible() && canBeRotten(itemStack)) {
-                putRotSaveTime(itemStack, gameTime);
-                slot.set(itemStack);
-                slot.setChanged();
-            }
-        }
+    public static void containerClose(Player player, AbstractContainerMenu menu) {
+        // Forge still exposes the closing menu here, after the client has discarded it.
+        if (player instanceof ServerPlayer serverPlayer) settleMenu(serverPlayer, menu, false);
     }
 
-    public static void rotten(ItemStack itemStack, SlotAccess slotAccess, Slot slot) {
-        int index = Math.max(CommonConfig.findIndex(ForgeRegistries.ITEMS.getKey(itemStack.getItem()).toString(), CommonConfig.ROT_DETAIL.get()), CommonConfig.tagSearch(itemStack, CommonConfig.ROT_DETAIL.get()));
-        if (index == -1) {
-            int amount = itemStack.getCount();
-            itemStack.setCount(0);
-            Item item = ForgeRegistries.ITEMS.getValue(new ResourceLocation(CommonConfig.ROT_RESULT.get()));
-            if (item != null) {
-                ItemStack output = new ItemStack(item);
-                output.setCount(amount);
-                if (slot == null && slotAccess != null) {
-                    slotAccess.set(output);
-                } else if (slot != null && slotAccess == null) {
-                    slot.set(output);
+    private static boolean settleMenu(ServerPlayer player, AbstractContainerMenu menu, boolean syncMenu) {
+        if (menu.slots.isEmpty()) return false;
+        Level level = player.level();
+        BlockPos pos = SonaBlockUtil.tryFindContainerBlockPos(menu);
+        boolean hasEnvironment = pos != null || menu.slots.get(0).container instanceof PlayerEnderChestContainer;
+        double multiplier = hasEnvironment ? getContainerMultiplier(level, pos) : 1;
+        double temperature = pos == null ? 1 : containerTemperature(level, pos);
+        return rotInContainer(player, menu.slots, multiplier, level.getGameTime(), temperature,
+                menu instanceof IRotLiveMenu liveMenu ? liveMenu : null,
+                syncMenu && player.containerMenu == menu);
+    }
+
+    public static void rotInContainer(ServerPlayer serverPlayer, List<Slot> slots,
+                                     double containerMultiplier, long gameTime, double temperature) {
+        rotInContainer(serverPlayer, slots, containerMultiplier, gameTime, temperature, null, false);
+    }
+
+    private static boolean rotInContainer(ServerPlayer serverPlayer, List<Slot> slots, double containerMultiplier,
+                                          long gameTime, double temperature, @Nullable IRotLiveMenu liveMenu,
+                                          boolean syncMenu) {
+        Set<Object> seen = new HashSet<>();
+        boolean metadataWrite = false;
+        for (Slot slot : slots) {
+            if (slot.container instanceof ResultContainer || RotTransactions.isPlayerSlot(slot, serverPlayer.getInventory())
+                    || !seen.add(RotTransactions.physicalSlot(slot))) continue;
+            ItemStack stack = slot.getItem();
+            if (!isRotTracked(stack)) continue;
+            long saved = getRotSaveTime(stack);
+            double addition = saved <= 0 ? 0
+                    : Math.max(0, gameTime - saved) * rotRate(stack, temperature, containerMultiplier);
+            if (getRot(stack) + addition >= 100) {
+                slot.set(rottenResult(stack));
+            } else {
+                // A metadata edit is not an item replacement. Require backing-storage identity, not a repeated getter.
+                BlockEntity owner = liveMenu == null ? null : liveMenu.sona$rotLiveOwner(slot, stack);
+                ItemStack settled = owner == null ? stack.copy() : stack;
+                putRotSaveTime(settled, gameTime);
+                addActualRot(settled, addition);
+                if (owner != null) {
                     slot.setChanged();
-                }
+                    owner.setChanged();
+                    metadataWrite = true;
+                } else slot.set(settled);
+                if (syncMenu) syncRotValue(getRot(settled), slot.index, false, serverPlayer);
             }
-            return;
         }
-        String[] str = CommonConfig.ROT_DETAIL.get().get(index).split(",");
-        if (str.length < 3) {
-            int amount = itemStack.getCount();
-            itemStack.setCount(0);
-            Item item = ForgeRegistries.ITEMS.getValue(new ResourceLocation(CommonConfig.ROT_RESULT.get()));
-            if (item != null) {
-                ItemStack output = new ItemStack(item);
-                output.setCount(amount);
-                if (slot == null && slotAccess != null) {
-                    slotAccess.set(output);
-                } else if (slot != null && slotAccess == null) {
-                    slot.set(output);
-                    slot.setChanged();
-                }
-            }
-            return;
+        return metadataWrite;
+    }
+
+    private static ItemStack rottenResult(ItemStack stack) {
+        int index = Math.max(CommonConfig.findIndex(ForgeRegistries.ITEMS.getKey(stack.getItem()).toString(),
+                CommonConfig.ROT_DETAIL.get()), CommonConfig.tagSearch(stack, CommonConfig.ROT_DETAIL.get()));
+        Item item = null;
+        if (index != -1) {
+            String[] detail = CommonConfig.ROT_DETAIL.get().get(index).split(",");
+            if (detail.length >= 3) item = ForgeRegistries.ITEMS.getValue(new ResourceLocation(detail[2].trim()));
         }
-        int count = itemStack.getCount();
-        itemStack.setCount(0);
-        Item item = ForgeRegistries.ITEMS.getValue(new ResourceLocation(str[2].trim()));
         if (item == null)
             item = ForgeRegistries.ITEMS.getValue(new ResourceLocation(CommonConfig.ROT_RESULT.get()));
-        if (item != null) {
-            ItemStack itemStackNew = new ItemStack(item);
-            itemStackNew.setCount(count);
-            if (slot == null && slotAccess != null) {
-                slotAccess.set(itemStackNew);
-            } else if (slot != null && slotAccess == null) {
-                slot.set(itemStackNew);
-                slot.setChanged();
-            }
-        }
-
+        return item == null ? ItemStack.EMPTY : new ItemStack(item, stack.getCount());
     }
 
     public static boolean canBeRotten(ItemStack itemStack) {
-        ResourceLocation resourceLocation = ForgeRegistries.ITEMS.getKey(itemStack.getItem());
+        return canBeRotten(itemStack.getItem());
+    }
+
+    private static boolean canBeRotten(Item item) {
+        ResourceLocation resourceLocation = ForgeRegistries.ITEMS.getKey(item);
+        if (resourceLocation == null) return false;
         if ("zombiekit".equals(resourceLocation.getNamespace())) {
             if (resourceLocation.getPath().contains("canned")) {
                 return false;
             }
         }
-        return !CommonConfig.ROT_WHITELIST.get().contains(ForgeRegistries.ITEMS.getKey(itemStack.getItem()).toString());
+        return !CommonConfig.ROT_WHITELIST.get().contains(resourceLocation.toString());
     }
 
-    public static void rotTick(Object object, Entity entity, int slot, double temperature) {
-        if (object instanceof ItemStack itemStack) {
-            if (itemStack.isEdible() && canBeRotten(itemStack)) {
-                int cycle = 1680;
-                if (CommonConfig.ROT_TEMPERATURE.get()) {
-                    cycle = Math.max((int) (cycle / temperature / getMultiplier(itemStack)), 1);
-                } else {
-                    cycle = Math.max((int) (cycle / getMultiplier(itemStack)), 1);
-                }
-                if (entity.level().getGameTime() % cycle == 0) {
-                    addRot(itemStack, 1);
-                    if (entity instanceof ServerPlayer serverPlayer)
-                        syncRotValue(getRot(itemStack), slot, true, serverPlayer);
-                }
-                if (getRot(itemStack) >= 100) {
-                    rotten(itemStack, entity.getSlot(slot), null);
-                }
-            }
+    public static void rotInventoryTick(Inventory inventory, ItemStack stack, int index) {
+        if (!CommonConfig.ROT_OPEN.get() || !isRotTracked(stack)) return;
+        boolean changed = advanceTickRot(stack, inventory.player);
+        ItemStack current = stack;
+        if (getRot(stack) >= 100) {
+            current = rottenResult(stack);
+            stack.setCount(0);
+            inventory.setItem(index, current);
+            changed = true;
         }
+        if (changed && inventory.player instanceof ServerPlayer player) {
+            // -2 addresses Inventory directly, even when the active menu does not expose this slot.
+            player.connection.send(new ClientboundContainerSetSlotPacket(-2, 0, index, current));
+        }
+    }
+
+    public static void rotTick(ItemStack stack, Entity entity, int slot) {
+        if (!isRotTracked(stack)) return;
+        InventoryTick inventoryTick = INVENTORY_TICK.get();
+        if (entity instanceof Player player && inventoryTick != null
+                && inventoryTick.stack == stack && inventoryTick.inventory.player == player) {
+            rotInventoryTick(inventoryTick.inventory, stack, inventoryTick.slot);
+            return;
+        }
+        advanceTickRot(stack, entity);
+        if (getRot(stack) >= 100) {
+            if (entity instanceof Player) return;
+            ItemStack replacement = rottenResult(stack);
+            stack.setCount(0);
+            entity.getSlot(slot).set(replacement);
+        }
+    }
+
+    private static boolean advanceTickRot(ItemStack stack, Entity entity) {
+        double temperature = CommonConfig.ROT_TEMPERATURE.get()
+                ? entity.level().getBiome(entity.getOnPos()).value().getBaseTemperature() / 2 + 0.6 : 1;
+        int cycle = Math.max((int) (1680 / temperature / getMultiplier(stack)), 1);
+        long now = entity.level().getGameTime();
+        long saved = getRotSaveTime(stack);
+        if (saved <= 0) {
+            putRotSaveTime(stack, now);
+        } else if (now - saved >= cycle) {
+            long cycles = (now - saved) / cycle;
+            addRot(stack, cycles);
+            putRotSaveTime(stack, saved + cycles * cycle);
+            return true;
+        }
+        return false;
     }
 
     public static void tooltipInsert(List<Component> toolTip, ItemStack itemStack) {

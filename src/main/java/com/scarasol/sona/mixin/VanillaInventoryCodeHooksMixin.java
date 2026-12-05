@@ -1,8 +1,10 @@
 package com.scarasol.sona.mixin;
 
 import com.scarasol.sona.accessor.mixin.IBaseContainerBlockEntityAccessor;
-import com.scarasol.sona.configuration.CommonConfig;
-import com.scarasol.sona.manager.RotManager;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.scarasol.sona.manager.RotTransactions;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.Mth;
@@ -23,15 +25,25 @@ import java.util.Optional;
 
 @Mixin(VanillaInventoryCodeHooks.class)
 public abstract class VanillaInventoryCodeHooksMixin {
-    @Inject(method = "lambda$extractHook$0", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/block/entity/Hopper;setItem(ILnet/minecraft/world/item/ItemStack;)V"), locals = LocalCapture.CAPTURE_FAILSOFT)
-        private static void onExtractHook(Hopper dest, Pair itemHandlerResult, CallbackInfoReturnable<Boolean> cir, IItemHandler handler, int i, ItemStack extractItem, int j, ItemStack destStack){
-            if (dest instanceof BlockEntity blockEntity && extractItem.isEdible() && CommonConfig.ROT_OPEN.get() && RotManager.canBeRotten(extractItem)){
-                if (destStack.isEmpty()){
-                    RotManager.putRotSaveTime(extractItem, blockEntity.getLevel().getGameTime());
-                }else {
-                RotManager.rotWhenStack(destStack, RotManager.getRot(destStack), RotManager.getRot(extractItem), destStack.getCount(), extractItem.getCount(), blockEntity.getLevel().getGameTime());
-            }
-        }
+    @WrapMethod(method = "extractHook", remap = false)
+    private static Boolean sona$extract(Level level, Hopper destination, Operation<Boolean> original) {
+        return RotTransactions.runContainer(destination, level, () -> original.call(level, destination));
+    }
+
+    @WrapOperation(method = "lambda$extractHook$0", remap = false,
+            at = @At(value = "INVOKE", target = "Lnet/minecraftforge/items/IItemHandler;extractItem(IIZ)Lnet/minecraft/world/item/ItemStack;", remap = false))
+    private static ItemStack sona$source(IItemHandler handler, int slot, int count, boolean simulate,
+                                         Operation<ItemStack> original) {
+        ItemStack extracted = original.call(handler, slot, count, simulate);
+        if (!simulate) RotTransactions.recordSource(extracted);
+        return extracted;
+    }
+
+    @WrapMethod(method = "putStackInInventoryAllSlots", remap = false)
+    private static ItemStack sona$insert(BlockEntity source, Object destination, IItemHandler handler,
+                                         ItemStack stack, Operation<ItemStack> original) {
+        return RotTransactions.runInsert(handler, -1, stack, false,
+                () -> original.call(source, destination, handler, stack));
     }
 
     @Inject(method = "getItemHandler(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/entity/Hopper;Lnet/minecraft/core/Direction;)Ljava/util/Optional;", remap = false, cancellable = true, at = @At("RETURN"), locals = LocalCapture.CAPTURE_FAILSOFT)

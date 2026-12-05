@@ -27,6 +27,12 @@ public interface IChunkAccessor {
 
     void setSonaCompoundTag(CompoundTag sonaCompoundTag);
 
+    int getCachedZoneInfection(int sectionY);
+
+    void setCachedZoneInfection(int sectionY, int infectionLevel, long gameTime);
+
+    void rebuildInfectionCacheFromTag();
+
     void setNeedSync(boolean needSync);
 
     boolean isNeedSync();

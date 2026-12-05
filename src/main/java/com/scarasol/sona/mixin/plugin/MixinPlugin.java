@@ -20,13 +20,14 @@ public class MixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName.contains(".balm.")) return getClass("net.blay09.mods.balm.api.Balm");
         if (mixinClassName.contains("travelersbackpack")) return getClass("com.tiviacz.travelersbackpack.TravelersBackpack");
         if (mixinClassName.contains("tacz")) return getClass("com.tacz.guns.GunMod");
         if (mixinClassName.contains("sbw")) return getClass("com.atsuishio.superbwarfare.Mod");
         if (mixinClassName.contains("geckolib")) return getClass("software.bernie.geckolib.GeckoLib");
         if (mixinClassName.contains("embeddium")) return getClass("me.jellysquid.mods.sodium.client.gl.shader.ShaderLoader");
-//        if (mixinClassName.contains("sophisticatedcore")) return getClass("net.p3pp3rf1y.sophisticatedcore.SophisticatedCore");
-//        if (mixinClassName.contains("sophisticatedbackpacks")) return getClass("net.p3pp3rf1y.sophisticatedbackpacks.SophisticatedBackpacks");
+        if (mixinClassName.contains("sophisticatedcore")) return getClass("net.p3pp3rf1y.sophisticatedcore.SophisticatedCore");
+        if (mixinClassName.contains("sophisticatedbackpacks")) return getClass("net.p3pp3rf1y.sophisticatedbackpacks.SophisticatedBackpacks");
         return true;
     }
 

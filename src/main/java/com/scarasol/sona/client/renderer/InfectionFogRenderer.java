@@ -2,6 +2,7 @@ package com.scarasol.sona.client.renderer;
 
 import com.mojang.blaze3d.shaders.FogShape;
 import com.scarasol.sona.compat.ShaderCompatUtil;
+import com.scarasol.sona.init.SonaShaders;
 import com.scarasol.sona.manager.InfectionManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -56,7 +57,14 @@ public class InfectionFogRenderer {
         } else {
             float fogStrength = getFogStrength(weight);
             float newFar = getTerrainFogFar(vanillaFar, fogStrength);
-            event.setNearPlaneDistance(getTerrainFogNear(vanillaNear, newFar, fogStrength));
+            float newNear = getTerrainFogNear(vanillaNear, newFar, fogStrength);
+            if (SonaShaders.infectionDepthFogShader != null) {
+                float share = Mth.clamp((weight - 0.05F) / 0.55F, 0.0F, 1.0F);
+                share = share * share * (3.0F - 2.0F * share) * 0.55F;
+                newFar = Mth.lerp(share, newFar, vanillaFar);
+                newNear = Mth.lerp(share, newNear, Math.min(vanillaNear, newFar * 0.4F));
+            }
+            event.setNearPlaneDistance(newNear);
             event.setFarPlaneDistance(newFar);
         }
         event.setFogShape(FogShape.CYLINDER);
@@ -138,7 +146,7 @@ public class InfectionFogRenderer {
         infectionFogLastColor = Vec3.ZERO;
     }
 
-    private static float getCurrentInfectionFogWeight(ClientLevel level, Vec3 pos) {
+    static float getCurrentInfectionFogWeight(ClientLevel level, Vec3 pos) {
         double infectionLevel = InfectionManager.getAveZoneInfectionInRender(level, pos);
         float targetWeight = getVisualInfectionFogWeight(infectionLevel);
         if (targetWeight <= 0.001F) {

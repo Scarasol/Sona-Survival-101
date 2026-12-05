@@ -287,8 +287,9 @@ public class CommonConfig {
         ROT_STACKABLE = BUILDER.comment("""
                 Whether to the food can be stackable with different level of the rot.
                 If turned on, food's level of rot will be averaged based on quantity when stacked.
-                WARNING: This feature is not compatible with the backpack module for now.
+                Changes require restarting the game to keep inventory comparison caches consistent.
                 """)
+                .worldRestart()
                 .define("Rot Stackable", true);
         ROT_EFFECT = BUILDER.comment("Whether to consume food that is not fresh may lead to nausea or poisonings.")
                 .define("Food not Fresh Causes Nausea", true);

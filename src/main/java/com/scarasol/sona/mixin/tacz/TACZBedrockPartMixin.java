@@ -1,8 +1,12 @@
 package com.scarasol.sona.mixin.tacz;
 
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.scarasol.sona.client.renderer.AlphaVertexConsumer;
 import com.scarasol.sona.client.renderer.CamouflageRenderUtil;
 import com.scarasol.sona.client.renderer.SonaRenderType;
 import com.tacz.guns.client.model.bedrock.BedrockPart;
+import com.tacz.guns.client.model.bedrock.UnshadedVertexConsumer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
@@ -16,25 +20,15 @@ public abstract class TACZBedrockPartMixin {
             ordinal = 3,
             argsOnly = true
     )
-    private float sona$applyCamouflageAlphaToCompile(float alpha) {
+    private float sona$applyCamouflageAlphaToCompile(float alpha, PoseStack.Pose pose, VertexConsumer consumer) {
         Float camoAlpha = SonaRenderType.camoAlpha.get();
         if (camoAlpha == null || camoAlpha >= 1.0f) {
             return alpha;
         }
-        return alpha * CamouflageRenderUtil.itemAlpha(camoAlpha);
-    }
 
-    @ModifyVariable(
-            method = "render(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/world/item/ItemDisplayContext;Lcom/mojang/blaze3d/vertex/VertexConsumer;IIFFFF)V",
-            at = @At("HEAD"),
-            ordinal = 3,
-            argsOnly = true
-    )
-    private float sona$applyCamouflageAlpha(float alpha) {
-        Float camoAlpha = SonaRenderType.camoAlpha.get();
-        if (camoAlpha == null || camoAlpha >= 1.0f) {
-            return alpha;
+        if (consumer instanceof UnshadedVertexConsumer unshaded) {
+            consumer = unshaded.getDelegate();
         }
-        return alpha * CamouflageRenderUtil.itemAlpha(camoAlpha);
+        return consumer instanceof AlphaVertexConsumer ? alpha : alpha * CamouflageRenderUtil.itemAlpha(camoAlpha);
     }
 }

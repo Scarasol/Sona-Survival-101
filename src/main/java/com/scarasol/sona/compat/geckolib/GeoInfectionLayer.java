@@ -4,6 +4,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.scarasol.sona.accessor.mixin.ILivingEntityAccessor;
 import com.scarasol.sona.client.layer.InfectionLayer;
+import com.scarasol.sona.client.renderer.CamouflageRenderUtil;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.texture.OverlayTexture;
@@ -29,19 +30,25 @@ public class GeoInfectionLayer<T extends Entity & GeoAnimatable> extends GeoRend
 
                 if (livingEntityAccessor.getInfectionLayer()) {
 
-                    VertexConsumer vertexconsumer = bufferSource.getBuffer(RenderType.entityTranslucent(InfectionLayer.TEXTURE));
+                    float alpha = livingEntityAccessor.getCamouflageAlpha();
+                    RenderType targetType = alpha < 1.0f
+                            ? CamouflageRenderUtil.entityRenderType(InfectionLayer.TEXTURE)
+                            : RenderType.entityTranslucent(InfectionLayer.TEXTURE);
+                    VertexConsumer vertexconsumer = alpha < 1.0f
+                            ? CamouflageRenderUtil.getBufferWithoutAlpha(bufferSource, targetType)
+                            : bufferSource.getBuffer(targetType);
                     getRenderer().actuallyRender(
                             poseStack,
                             animatable,
                             bakedModel,
-                            RenderType.entityTranslucent(InfectionLayer.TEXTURE),
+                            targetType,
                             bufferSource,
                             vertexconsumer,
                             false,
                             partialTick,
                             packedLight,
                             OverlayTexture.NO_OVERLAY,
-                            1f, 1f, 1f, livingEntityAccessor.getCamouflageAlpha()
+                            1f, 1f, 1f, alpha
                     );
                 }
             }

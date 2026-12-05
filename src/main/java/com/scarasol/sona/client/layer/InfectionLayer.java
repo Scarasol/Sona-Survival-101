@@ -3,6 +3,7 @@ package com.scarasol.sona.client.layer;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.scarasol.sona.accessor.mixin.ILivingEntityAccessor;
+import com.scarasol.sona.client.renderer.CamouflageRenderUtil;
 import net.minecraft.client.model.EntityModel;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
@@ -40,13 +41,16 @@ public class InfectionLayer<T extends LivingEntity, M extends EntityModel<T>> ex
 
                 if (livingEntityAccessor.getInfectionLayer()) {
 
-                    VertexConsumer vertexconsumer = bufferSource.getBuffer(RenderType.entityTranslucent(TEXTURE));
+                    float alpha = livingEntityAccessor.getCamouflageAlpha();
+                    VertexConsumer vertexconsumer = alpha < 1.0f
+                            ? CamouflageRenderUtil.getBufferWithoutAlpha(bufferSource, CamouflageRenderUtil.entityRenderType(TEXTURE))
+                            : bufferSource.getBuffer(RenderType.entityTranslucent(TEXTURE));
                     this.getParentModel().renderToBuffer(
                             poseStack,
                             vertexconsumer,
                             packedLight,
                             OverlayTexture.NO_OVERLAY,
-                            1.0F, 1.0F, 1.0F, livingEntityAccessor.getCamouflageAlpha()
+                            1.0F, 1.0F, 1.0F, alpha
                     );
                 }
             }

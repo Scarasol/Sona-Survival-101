@@ -3,6 +3,7 @@ package com.scarasol.sona.mixin;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.scarasol.sona.accessor.mixin.ILivingEntityAccessor;
+import com.scarasol.sona.client.renderer.CamouflageRenderUtil;
 import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.model.Model;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -86,7 +87,8 @@ public abstract class HumanoidArmorLayerMixin<T extends LivingEntity, M extends 
     ) {
         if (sona$RenderTranslucent < 1) {
             if (armorTexture != null) {
-                VertexConsumer vertexconsumer = bufferSource.getBuffer(RenderType.entityTranslucent(armorTexture));
+                RenderType targetType = CamouflageRenderUtil.entityRenderType(armorTexture);
+                VertexConsumer vertexconsumer = CamouflageRenderUtil.getBufferWithoutAlpha(bufferSource, targetType);
                 armorModel.renderToBuffer(poseStack, vertexconsumer, packedLight, OverlayTexture.NO_OVERLAY, red, green, blue, sona$RenderTranslucent);
                 ci.cancel();
             }

@@ -4,6 +4,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.scarasol.sona.configuration.CommonConfig;
 import com.scarasol.sona.init.SonaMobEffects;
+import com.scarasol.sona.util.CamouflageScore;
 import com.scarasol.sona.manager.InfectionManager;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
@@ -45,7 +46,7 @@ public abstract class MobMixin extends LivingEntity {
         if (!CommonConfig.ENHANCED_CAMOUFLAGE.get())
             return;
         LivingEntity target = this.getTarget();
-        if (target != null && target.isAlive() && target.hasEffect(SonaMobEffects.CAMOUFLAGE.get()) && !target.hasEffect(SonaMobEffects.EXPOSURE.get())){
+        if (target != null && target.isAlive() && CamouflageScore.getEffectiveScore(target) > 0 && !target.hasEffect(SonaMobEffects.EXPOSURE.get())){
             if (!this.getSensing().hasLineOfSight(target)){
                 this.setLastHurtByPlayer(null);
                 this.setLastHurtByMob(null);

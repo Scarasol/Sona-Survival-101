@@ -33,17 +33,15 @@ public abstract class GeoEntityRendererMixin<T extends Entity & GeoAnimatable> e
         super(context);
     }
 
-    @Inject(method = "render(Lnet/minecraft/world/entity/Entity;FFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;I)V", cancellable = true, at = @At("HEAD"))
+    @Inject(method = "render(Lnet/minecraft/world/entity/Entity;FFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;I)V", at = @At("HEAD"))
     private void sona$preRender(T entity, float entityYaw, float partialTick, PoseStack poseStack, MultiBufferSource bufferSource, int packedLight, CallbackInfo ci) {
 
         if (entity instanceof ILivingEntityAccessor livingEntityAccessor) {
-            int amplifier = livingEntityAccessor.getCamouflageAmplifier();
+            float amplifier = livingEntityAccessor.getCamouflageScore();
 
             if (amplifier > 0) {
                 float alpha = livingEntityAccessor.getCamouflageAlpha();
-                if (alpha <= 0) {
-                    ci.cancel();
-                } else if (alpha < 1) {
+                if (alpha < 1) {
                     // 【修改点】：不再强行修改着色器颜色，而是把 alpha 存入线程。
                     // 因为 BufferSourceMixin 已经能够处理 GeckoLib 的复合渲染类型了！
                     SonaRenderType.camoAlpha.set(alpha);

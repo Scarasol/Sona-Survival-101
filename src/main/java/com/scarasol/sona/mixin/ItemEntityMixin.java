@@ -2,6 +2,7 @@ package com.scarasol.sona.mixin;
 
 import com.scarasol.sona.configuration.CommonConfig;
 import com.scarasol.sona.manager.RotManager;
+import com.scarasol.sona.manager.RotTransactions;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -22,7 +23,8 @@ public abstract class ItemEntityMixin extends Entity {
 
     @Inject(method = "merge(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;I)Lnet/minecraft/world/item/ItemStack;", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/item/ItemStack;shrink(I)V"), locals = LocalCapture.CAPTURE_FAILSOFT)
     private static void onMerge(ItemStack itemStack1, ItemStack itemStack2, int count, CallbackInfoReturnable<ItemStack> cir, int i, ItemStack itemStack){
+        if (RotTransactions.observeEntityMerge(itemStack1, itemStack2, i)) return;
         if (CommonConfig.ROT_OPEN.get() && itemStack.isEdible() && RotManager.canBeRotten(itemStack))
-            RotManager.rotWhenStack(itemStack, RotManager.getRot(itemStack), RotManager.getRot(itemStack2), itemStack.getCount(), i, RotManager.getRotSaveTime(itemStack2));
+            RotManager.applyMergedRot(itemStack, itemStack1, itemStack2, i);
     }
 }

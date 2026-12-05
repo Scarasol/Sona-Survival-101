@@ -19,6 +19,7 @@ public class SonaShaders {
     // 保存我们的核心着色器实例
     public static ShaderInstance entityDitherShader;
     public static ShaderInstance infectionShaderSkyPostShader;
+    public static ShaderInstance infectionDepthFogShader;
 
     @SubscribeEvent
     public static void registerShaders(RegisterShadersEvent event) throws IOException {
@@ -29,6 +30,10 @@ public class SonaShaders {
         event.registerShader(
                 new ShaderInstance(event.getResourceProvider(), new ResourceLocation("sona", "infection_shader_sky_post"), DefaultVertexFormat.POSITION_TEX_COLOR),
                 shaderInstance -> infectionShaderSkyPostShader = shaderInstance
+        );
+        event.registerShader(
+                new ShaderInstance(event.getResourceProvider(), new ResourceLocation("sona", "infection_depth_fog"), DefaultVertexFormat.POSITION_TEX_COLOR),
+                shaderInstance -> infectionDepthFogShader = shaderInstance
         );
     }
 }

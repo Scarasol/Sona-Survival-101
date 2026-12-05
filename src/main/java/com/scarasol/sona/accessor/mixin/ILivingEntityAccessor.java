@@ -10,7 +10,7 @@ public interface ILivingEntityAccessor {
 
     float getBandageLevel();
 
-    int getCamouflageAmplifier();
+    float getCamouflageScore();
 
     int getExposureAmplifier();
 
@@ -24,7 +24,7 @@ public interface ILivingEntityAccessor {
 
     void setBandageLevel(float bandageLevel);
 
-    void setCamouflageAmplifier(int camouflageAmplifier);
+    void setCamouflageScore(float score);
 
     void setExposureAmplifier(int exposureAmplifier);
 

@@ -6,10 +6,10 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.scarasol.sona.accessor.mixin.ILivingEntityAccessor;
 import com.scarasol.sona.client.layer.InfectionLayer;
+import com.scarasol.sona.client.renderer.CamouflageRenderUtil;
 import com.scarasol.sona.client.renderer.SonaRenderType;
 import com.scarasol.sona.configuration.CommonConfig;
 import com.scarasol.sona.manager.InfectionManager;
-import com.scarasol.sona.compat.ShaderCompatUtil;
 import net.minecraft.client.model.EntityModel;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
@@ -20,7 +20,6 @@ import net.minecraft.client.renderer.entity.RenderLayerParent;
 import net.minecraft.client.renderer.entity.layers.RenderLayer;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraftforge.fml.ModList;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -59,22 +58,16 @@ public abstract class LivingEntityRendererMixin<T extends LivingEntity, M extend
     @Inject(method = "getRenderType", cancellable = true, at = @At("HEAD"))
     private void sona$getRenderType(T livingEntity, boolean p_115323_, boolean p_115324_, boolean p_115325_, CallbackInfoReturnable<RenderType> cir) {
         if (!livingEntity.isInvisible() && livingEntity instanceof ILivingEntityAccessor accessor) {
-            if (accessor.getCamouflageAmplifier() > 0) {
+            if (accessor.getCamouflageScore() > 0) {
                 ResourceLocation resourcelocation = this.getTextureLocation(livingEntity);
-
-                // 【核心修改】：在这里引入光影检测
-                if (ModList.get().isLoaded("oculus") && ShaderCompatUtil.isShaderActive()) {
-                    cir.setReturnValue(RenderType.entityTranslucent(resourcelocation));
-                } else {
-                    cir.setReturnValue(SonaRenderType.entityDither(resourcelocation));
-                }
+                cir.setReturnValue(CamouflageRenderUtil.entityRenderType(resourcelocation));
             }
         }
     }
 
     @Inject(method = "render(Lnet/minecraft/world/entity/LivingEntity;FFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;I)V", at = @At("HEAD"))
     private void sona$render(T entity, float entityYaw, float partialTicks, PoseStack poseStack, MultiBufferSource bufferSource, int packedLight, CallbackInfo ci) {
-        if (entity instanceof ILivingEntityAccessor accessor && accessor.getCamouflageAmplifier() > 0) {
+        if (entity instanceof ILivingEntityAccessor accessor && accessor.getCamouflageScore() > 0) {
             sona$alpha = accessor.getCamouflageAlpha();
             SonaRenderType.camoAlpha.set(sona$alpha);
         } else {
@@ -85,6 +78,17 @@ public abstract class LivingEntityRendererMixin<T extends LivingEntity, M extend
     @Inject(method = "render(Lnet/minecraft/world/entity/LivingEntity;FFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;I)V", at = @At("RETURN"))
     private void sona$clearState(T entity, float entityYaw, float partialTicks, PoseStack poseStack, MultiBufferSource bufferSource, int packedLight, CallbackInfo ci) {
         SonaRenderType.camoAlpha.remove();
+    }
+
+    @WrapOperation(
+            method = "render(Lnet/minecraft/world/entity/LivingEntity;FFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;I)V",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/MultiBufferSource;getBuffer(Lnet/minecraft/client/renderer/RenderType;)Lcom/mojang/blaze3d/vertex/VertexConsumer;")
+    )
+    private VertexConsumer sona$getModelBuffer(MultiBufferSource source, RenderType renderType, Operation<VertexConsumer> original) {
+        if (sona$alpha < 1.0f) {
+            return CamouflageRenderUtil.withoutBufferAlpha(() -> original.call(source, renderType));
+        }
+        return original.call(source, renderType);
     }
 
     @WrapOperation(

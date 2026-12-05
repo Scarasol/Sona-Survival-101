@@ -2,9 +2,13 @@ package com.scarasol.sona.mixin;
 
 import com.scarasol.sona.configuration.CommonConfig;
 import com.scarasol.sona.manager.ChatManager;
+import com.scarasol.sona.manager.RotItemHandlerWrapper;
 import com.scarasol.sona.manager.RotManager;
+import com.scarasol.sona.manager.RotTransactions;
 import com.scarasol.sona.manager.RustManager;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.InteractionResultHolder;
@@ -17,9 +21,13 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraftforge.common.capabilities.Capability;
+import net.minecraftforge.common.capabilities.ForgeCapabilities;
+import net.minecraftforge.common.util.LazyOptional;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -32,6 +40,8 @@ public abstract class ItemStackMixin extends net.minecraftforge.common.capabilit
 
     @Shadow public abstract Item getItem();
 
+    @Shadow(remap = false) @Final private Holder.Reference<Item> delegate;
+
     protected ItemStackMixin(Class<ItemStack> baseClass) {
         super(baseClass);
     }
@@ -43,50 +53,51 @@ public abstract class ItemStackMixin extends net.minecraftforge.common.capabilit
     @Unique
     private boolean init;
 
+    @Unique
+    private RotItemHandlerWrapper.Cache sona$rotCapabilities;
+
+    @Override
+    public <T> LazyOptional<T> getCapability(Capability<T> capability, Direction side) {
+        LazyOptional<T> original = super.getCapability(capability, side);
+        if (capability != ForgeCapabilities.ITEM_HANDLER || !original.isPresent()) return original;
+        if (sona$rotCapabilities == null) sona$rotCapabilities = RotItemHandlerWrapper.Cache.forItemCapabilities();
+        return sona$rotCapabilities.wrap(capability, original);
+    }
+
+    @Inject(method = "setCount", at = @At("HEAD"))
+    private void sona$beforeCount(int count, CallbackInfo ci) {
+        RotTransactions.beforeStackCount((ItemStack) (Object) this,
+                delegate == null ? null : delegate.get(), count);
+    }
+
+    @Inject(method = "<init>(Lnet/minecraft/world/level/ItemLike;ILnet/minecraft/nbt/CompoundTag;)V", at = @At("RETURN"))
+    private void sona$observeBirth(CallbackInfo ci) {
+        RotTransactions.recordStackBirth((ItemStack) (Object) this, true);
+    }
+
+    @Inject(method = "<init>(Lnet/minecraft/nbt/CompoundTag;)V", at = @At("RETURN"))
+    private void sona$observeLoad(CallbackInfo ci) {
+        RotTransactions.recordStackBirth((ItemStack) (Object) this, false);
+    }
+
+    @Inject(method = "setCount", at = @At("RETURN"))
+    private void sona$observeCount(int count, CallbackInfo ci) {
+        RotTransactions.recordStackCount((ItemStack) (Object) this);
+    }
+
+    @Inject(method = "copy", at = @At("RETURN"))
+    private void sona$observeCopy(CallbackInfoReturnable<ItemStack> cir) {
+        RotTransactions.recordStackCopy((ItemStack) (Object) this, cir.getReturnValue());
+    }
+
     @Inject(method = "isSameItemSameTags", cancellable = true, at = @At("RETURN"))
     private static void OnIsSameItemSameTags(ItemStack itemStack1, ItemStack itemStack2, CallbackInfoReturnable<Boolean> cir){
-        if (!CommonConfig.ROT_STACKABLE.get() || cir.getReturnValue() || !itemStack1.isEdible() || !itemStack2.isEdible())
+        if (cir.getReturnValue() || !itemStack1.isEdible() || !itemStack2.isEdible())
             return;
-        if (!itemStack1.is(itemStack2.getItem()))
+        if (!itemStack1.is(itemStack2.getItem()) || !RotManager.isRotStackable())
             return;
-        if (tagMatchesIgnoreRot(itemStack1, itemStack2))
+        if (RotManager.sameGroup(itemStack1, itemStack2))
             cir.setReturnValue(true);
-    }
-
-//    @Inject(method = "matches(Lnet/minecraft/world/item/ItemStack;)Z", cancellable = true, at = @At("RETURN"))
-//    private void onMatches(ItemStack itemStack, CallbackInfoReturnable<Boolean> cir){
-//        if (!CommonConfig.ROT_STACKABLE.get() || cir.getReturnValue() || !this.isEdible() || !itemStack.isEdible())
-//            return;
-//        if (tagMatchesIgnoreRot(this, itemStack))
-//            cir.setReturnValue(true);
-//    }
-
-    @Unique
-    private static boolean tagMatchesIgnoreRot(Object itemStack11, ItemStack itemStack2){
-        if (itemStack11 instanceof ItemStack itemStack1 && itemStack2.getItem().isEdible() && itemStack1.isEdible()){
-            if (itemStack1.getTag() == null && itemStack2.getTag() != null) {
-                return itemStack2.getTag().getAllKeys().size() == tagSize(itemStack2);
-            }else if (itemStack1.getTag() != null && itemStack2.getTag() == null){
-                return itemStack1.getTag().getAllKeys().size() == tagSize(itemStack1);
-            }
-        }
-        return false;
-    }
-
-    @Unique
-    private static int tagSize(ItemStack itemStack){
-        int size = 0;
-        if (itemStack.getTag() == null || !itemStack.isEdible()) return size;
-        if (itemStack.getTag().contains("RotValue")) {
-            size++;
-        }
-        if (itemStack.getTag().contains("RotSaveTime")) {
-            size++;
-        }
-        if (itemStack.getTag().contains("RotMultiplier")) {
-            size++;
-        }
-        return size;
     }
 
     @Inject(method = "inventoryTick", at = @At("HEAD"))
@@ -98,7 +109,7 @@ public abstract class ItemStackMixin extends net.minecraftforge.common.capabilit
         if (level.isClientSide())
             return;
         if (CommonConfig.ROT_OPEN.get())
-            RotManager.rotTick(this, entity, slot, level.getBiome(entity.getOnPos()).value().getBaseTemperature() / 2 + 0.6);
+            RotManager.rotTick((ItemStack) (Object) this, entity, slot);
         if (CommonConfig.RUST_OPEN.get())
             RustManager.changeRustModel(this);
     }

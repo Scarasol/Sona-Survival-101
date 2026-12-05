@@ -3,6 +3,7 @@ package com.scarasol.sona.mixin;
 import com.scarasol.sona.configuration.CommonConfig;
 import com.scarasol.sona.event.SonaEventHooks;
 import com.scarasol.sona.init.SonaMobEffects;
+import com.scarasol.sona.util.CamouflageScore;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.goal.Goal;
@@ -53,7 +54,7 @@ public abstract class TargetGoalMixin extends Goal {
             if (entity == null) {
                 entity = this.mob.getTarget();
             }
-            if (entity != null && entity.isAlive() && entity.hasEffect(SonaMobEffects.CAMOUFLAGE.get()) && !entity.hasEffect(SonaMobEffects.EXPOSURE.get())){
+            if (entity != null && entity.isAlive() && CamouflageScore.getEffectiveScore(entity) > 0 && !entity.hasEffect(SonaMobEffects.EXPOSURE.get())){
                 if (!this.mob.getSensing().hasLineOfSight(entity)) {
                     cir.setReturnValue(false);
                 }

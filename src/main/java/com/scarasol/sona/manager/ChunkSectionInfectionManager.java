@@ -50,7 +50,8 @@ public class ChunkSectionInfectionManager implements IInfectionZoneManager {
         if (infectionLevel < 0) {
             infectionLevel = initializeInfectionZone(level, chunkPos);
         }
-        setZoneInfection(IChunkAccessor.fromLevelChunk(chunkAccess).getSonaCompoundTag(), infectionLevel, blockPos.getY() / 16, serverLevel.getGameTime());
+        IChunkAccessor chunkAccessor = IChunkAccessor.fromLevelChunk(chunkAccess);
+        setZoneInfection(chunkAccessor, infectionLevel, blockPos.getY() / 16, serverLevel.getGameTime());
         initializeChunkInfectionZone(level, chunkAccess, infectionLevel, new BlockPos(chunkPos.getMiddleBlockX(), surfaceHeight, chunkPos.getMiddleBlockZ()));
         chunkAccess.setUnsaved(true);
         return infectionLevel;
@@ -58,7 +59,6 @@ public class ChunkSectionInfectionManager implements IInfectionZoneManager {
 
     public void initializeChunkInfectionZone(WorldGenLevel level, ChunkAccess chunkAccess, int infectionLevelInSurface, BlockPos surfacePos) {
         IChunkAccessor chunkAccessor = IChunkAccessor.fromLevelChunk(chunkAccess);
-        CompoundTag tag = chunkAccessor.getSonaCompoundTag();
         long gameTime = level.getLevel().getGameTime();
         int minHeight = chunkAccess.getMinBuildHeight();
         int maxHeight = chunkAccess.getMaxBuildHeight();
@@ -89,7 +89,7 @@ public class ChunkSectionInfectionManager implements IInfectionZoneManager {
 
         for (int index = 0; index < sectionCount; index++) {
             int infectionLevel = Math.max(upwardInfections[index], downwardInfections[index]);
-            setZoneInfection(tag, SonaEventHooks.getInitChunkInfection(new BlockPos(centerX, heights[index], centerZ), level.getLevel(), infectionLevel), heights[index] / 16, gameTime);
+            setZoneInfection(chunkAccessor, SonaEventHooks.getInitChunkInfection(new BlockPos(centerX, heights[index], centerZ), level.getLevel(), infectionLevel), heights[index] / 16, gameTime);
         }
         chunkAccess.setUnsaved(true);
     }
@@ -158,7 +158,8 @@ public class ChunkSectionInfectionManager implements IInfectionZoneManager {
     public void calculateInfectionZone(ServerLevel level, ChunkPos chunkPos) {
         ChunkAccess chunkAccess = SonaBlockUtil.getChunk(level, chunkPos);
         if (chunkAccess != null) {
-            CompoundTag tag = IChunkAccessor.fromLevelChunk(chunkAccess).getSonaCompoundTag();
+            IChunkAccessor chunkAccessor = IChunkAccessor.fromLevelChunk(chunkAccess);
+            CompoundTag tag = chunkAccessor.getSonaCompoundTag();
             long lastUpdateTime = getZoneInfectionTime(tag);
             String expression = CommonConfig.INFECTED_ZONE_INCREASEMENT.get();
             ChunkPos chunkOffset = chunkPosOffset(level, chunkPos);
@@ -170,7 +171,7 @@ public class ChunkSectionInfectionManager implements IInfectionZoneManager {
                 List<NeighborInfection> neighborInfections = expression.contains("A") ? getInitializedNeighborInfections(level, chunkPos) : List.of();
                 for (int i = chunkAccess.getMinBuildHeight(); i < chunkAccess.getMaxBuildHeight(); i += 16) {
                     int infection = calculateInfectionZone(level, new BlockPos(chunkPos.getMiddleBlockX(), i, chunkPos.getMiddleBlockZ()), distance, lastUpdateTime, expression, neighborInfections);
-                    setZoneInfection(tag, SonaEventHooks.getCalculateChunkInfection(chunkPos.getMiddleBlockPosition(i), level, getZoneInfection(tag, i / 16)) + infection, i / 16, level.getGameTime());
+                    setZoneInfection(chunkAccessor, SonaEventHooks.getCalculateChunkInfection(chunkPos.getMiddleBlockPosition(i), level, getZoneInfection(chunkAccessor, i / 16)) + infection, i / 16, level.getGameTime());
                 }
                 chunkAccess.setUnsaved(true);
             }
@@ -206,11 +207,19 @@ public class ChunkSectionInfectionManager implements IInfectionZoneManager {
         ChunkAccess chunkAccess = SonaBlockUtil.getChunk(level, new ChunkPos(blockPos));
         if (chunkAccess != null) {
             IChunkAccessor chunkAccessor = IChunkAccessor.fromLevelChunk(chunkAccess);
-            setZoneInfection(chunkAccessor.getSonaCompoundTag(), infectionLevel, blockPos.getY() / 16, level.getGameTime());
+            setZoneInfection(chunkAccessor, infectionLevel, blockPos.getY() / 16, level.getGameTime());
             chunkAccess.setUnsaved(true);
         }
     }
 
+    private void setZoneInfection(IChunkAccessor chunkAccessor, int infectionLevel, int height, long gameTime) {
+
+        chunkAccessor.setCachedZoneInfection(height, infectionLevel, gameTime);
+    }
+
+    /**
+     * NBT-only compatibility path. Cache-aware code should use the IChunkAccessor overload.
+     */
     public void setZoneInfection(CompoundTag tag, int infectionLevel, int height, long gameTime) {
 
         tag.putInt(INFECTION_TAG_NAME + height, Math.max(0, Math.min(infectionLevel, 100)));
@@ -237,12 +246,25 @@ public class ChunkSectionInfectionManager implements IInfectionZoneManager {
                         initializeInfectionZone(serverLevel, blockPos);
                     }
                 }
-                return SonaEventHooks.getFullChunkInfection(blockPos, level, getZoneInfection(tag, blockPos.getY() / 16));
+                return SonaEventHooks.getFullChunkInfection(blockPos, level, getZoneInfection(chunkAccessor, blockPos.getY() / 16));
             }
         }
         return 0;
     }
 
+    private int getZoneInfection(ChunkAccess chunkAccess, int height) {
+
+        return getZoneInfection(IChunkAccessor.fromLevelChunk(chunkAccess), height);
+    }
+
+    private int getZoneInfection(IChunkAccessor chunkAccessor, int height) {
+
+        return chunkAccessor.getCachedZoneInfection(height);
+    }
+
+    /**
+     * NBT-only compatibility path. Cache-aware code should use the IChunkAccessor overload.
+     */
     public int getZoneInfection(CompoundTag tag, int height) {
 
         return tag.getInt(INFECTION_TAG_NAME + height);
@@ -282,9 +304,10 @@ public class ChunkSectionInfectionManager implements IInfectionZoneManager {
                 ChunkPos neighborChunkPos = new ChunkPos(chunkPos.x + dx, chunkPos.z + dz);
                 ChunkAccess chunkAccess = SonaBlockUtil.getChunk(level, neighborChunkPos);
                 if (chunkAccess != null) {
-                    CompoundTag tag = IChunkAccessor.fromLevelChunk(chunkAccess).getSonaCompoundTag();
+                    IChunkAccessor chunkAccessor = IChunkAccessor.fromLevelChunk(chunkAccess);
+                    CompoundTag tag = chunkAccessor.getSonaCompoundTag();
                     if (tag.contains(INFECTION_TAG_TIME)) {
-                        neighborInfections.add(new NeighborInfection(neighborChunkPos, tag));
+                        neighborInfections.add(new NeighborInfection(neighborChunkPos, chunkAccessor));
                     }
                 }
             }
@@ -297,13 +320,13 @@ public class ChunkSectionInfectionManager implements IInfectionZoneManager {
         int count = 0;
         for (int i = -1; i <= 1; i += 1) {
             int heightTemp = height + i;
-            aveInfection += SonaEventHooks.getCalculateChunkInfection(neighborInfection.chunkPos().getMiddleBlockPosition(height * 16), level, getZoneInfection(neighborInfection.tag(), heightTemp));
+            aveInfection += SonaEventHooks.getCalculateChunkInfection(neighborInfection.chunkPos().getMiddleBlockPosition(height * 16), level, getZoneInfection(neighborInfection.chunkAccessor(), heightTemp));
             count++;
         }
         return aveInfection / count;
     }
 
-    private record NeighborInfection(ChunkPos chunkPos, CompoundTag tag) {
+    private record NeighborInfection(ChunkPos chunkPos, IChunkAccessor chunkAccessor) {
     }
 
     @Override

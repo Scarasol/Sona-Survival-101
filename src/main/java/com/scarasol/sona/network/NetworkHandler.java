@@ -2,12 +2,13 @@ package com.scarasol.sona.network;
 
 import net.minecraft.resources.ResourceLocation;
 import net.minecraftforge.network.NetworkRegistry;
+import net.minecraftforge.network.NetworkDirection;
 import net.minecraftforge.network.simple.SimpleChannel;
 
 import static com.scarasol.sona.SonaMod.MODID;
 
 public class NetworkHandler {
-    private static final String PROTOCOL_VERSION = "1";
+    private static final String PROTOCOL_VERSION = "2";
     public static final SimpleChannel PACKET_HANDLER = NetworkRegistry.newSimpleChannel(new ResourceLocation(MODID, MODID), () -> PROTOCOL_VERSION, PROTOCOL_VERSION::equals, PROTOCOL_VERSION::equals);
     private static int messageID = 0;
 
@@ -20,6 +21,8 @@ public class NetworkHandler {
         PACKET_HANDLER.registerMessage(messageID++, ChunkDataSyncPacket.class, ChunkDataSyncPacket::encode, ChunkDataSyncPacket::decode, ChunkDataSyncPacket::handler);
         PACKET_HANDLER.registerMessage(messageID++, SavedDataSyncPacket.class, SavedDataSyncPacket::encode, SavedDataSyncPacket::decode, SavedDataSyncPacket::handler);
         PACKET_HANDLER.registerMessage(messageID++, PositionIndicatorPacket.class, PositionIndicatorPacket::encode, PositionIndicatorPacket::decode, PositionIndicatorPacket::handler);
+        PACKET_HANDLER.registerMessage(messageID++, DetectionWarningPacket.class, DetectionWarningPacket::encode, DetectionWarningPacket::decode,
+                DetectionWarningPacket::handle, java.util.Optional.of(NetworkDirection.PLAY_TO_CLIENT));
     }
 
 }

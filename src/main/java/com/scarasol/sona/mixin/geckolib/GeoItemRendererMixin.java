@@ -3,7 +3,6 @@ package com.scarasol.sona.mixin.geckolib;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.vertex.VertexConsumer;
-import com.scarasol.sona.client.renderer.AlphaVertexConsumer;
 import com.scarasol.sona.client.renderer.CamouflageRenderUtil;
 import com.scarasol.sona.client.renderer.SonaRenderType;
 import com.scarasol.sona.compat.ShaderCompatUtil;
@@ -102,12 +101,7 @@ public abstract class GeoItemRendererMixin<T extends net.minecraft.world.item.It
             return original.call(bufferSource, renderType, hasCrumbling, hasFoil);
         }
 
-        SonaRenderType.camoAlpha.remove();
-        try {
-            VertexConsumer consumer = original.call(bufferSource, renderType, hasCrumbling, hasFoil);
-            return new AlphaVertexConsumer(consumer, CamouflageRenderUtil.itemAlpha(alpha));
-        } finally {
-            SonaRenderType.camoAlpha.set(alpha);
-        }
+        return CamouflageRenderUtil.withItemBufferAlpha(
+                () -> original.call(bufferSource, renderType, hasCrumbling, hasFoil), alpha);
     }
 }
