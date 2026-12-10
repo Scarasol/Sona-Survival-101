@@ -60,7 +60,7 @@ public class EffectEventHandler {
                     }
                 }
             }
-            double score = CamouflageScore.getEffectiveScore(livingEntity);
+            double score = CamouflageScore.getEffectiveScore(entity_buffer, livingEntity);
             if (score > 0 && !livingEntity.equals(originalTarget)) {
                 double distance = entity_buffer.distanceToSqr(livingEntity);
                 double range = Math.pow(CamouflageScore.camouflageRange(entity_buffer, livingEntity), 2);
@@ -76,7 +76,7 @@ public class EffectEventHandler {
         LivingEntity attacker = event.getAttacker();
         Zombie zombie = event.getEntity();
         if (attacker != null && zombie.getLastDamageSource() != null && zombie.getLastDamageSource().isIndirect()) {
-            double score = CamouflageScore.getEffectiveScore(attacker);
+            double score = CamouflageScore.getEffectiveScore(zombie, attacker);
             if (score > 0) {
                 double distance = zombie.position().distanceTo(attacker.position());
                 if (attacker.hasEffect(SonaMobEffects.EXPOSURE.get())) {

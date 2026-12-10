@@ -58,7 +58,7 @@ public class InfectionDepthFogRenderer {
         if (mainTarget.width <= 0 || mainTarget.height <= 0) {
             return;
         }
-        ensureSceneCopy(mainTarget.width, mainTarget.height);
+        ensureSceneCopy(mainTarget);
         sceneCopy.copyDepthFrom(mainTarget);
         GlStateManager._glBindFramebuffer(36008, mainTarget.frameBufferId);
         GlStateManager._bindTexture(sceneCopy.getColorTextureId());
@@ -122,12 +122,17 @@ public class InfectionDepthFogRenderer {
         }
     }
 
-    private static void ensureSceneCopy(int width, int height) {
-        if (sceneCopy != null && sceneCopy.width == width && sceneCopy.height == height) {
+    private static void ensureSceneCopy(RenderTarget mainTarget) {
+        boolean stencil = mainTarget.isStencilEnabled();
+        if (sceneCopy != null && sceneCopy.width == mainTarget.width && sceneCopy.height == mainTarget.height
+                && sceneCopy.isStencilEnabled() == stencil) {
             return;
         }
         releaseSceneCopy();
-        sceneCopy = new TextureTarget(width, height, true, Minecraft.ON_OSX);
+        sceneCopy = new TextureTarget(mainTarget.width, mainTarget.height, true, Minecraft.ON_OSX);
+        if (stencil) {
+            sceneCopy.enableStencil();
+        }
         sceneCopy.setFilterMode(9728);
     }
 

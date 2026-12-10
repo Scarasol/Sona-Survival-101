@@ -54,7 +54,8 @@ public abstract class TargetGoalMixin extends Goal {
             if (entity == null) {
                 entity = this.mob.getTarget();
             }
-            if (entity != null && entity.isAlive() && CamouflageScore.getEffectiveScore(entity) > 0 && !entity.hasEffect(SonaMobEffects.EXPOSURE.get())){
+            if (entity != null && entity.isAlive() && CamouflageScore.getEffectiveScore(this.mob, entity) > 0
+                    && !entity.hasEffect(SonaMobEffects.EXPOSURE.get())){
                 if (!this.mob.getSensing().hasLineOfSight(entity)) {
                     cir.setReturnValue(false);
                 }

@@ -46,7 +46,8 @@ public abstract class MobMixin extends LivingEntity {
         if (!CommonConfig.ENHANCED_CAMOUFLAGE.get())
             return;
         LivingEntity target = this.getTarget();
-        if (target != null && target.isAlive() && CamouflageScore.getEffectiveScore(target) > 0 && !target.hasEffect(SonaMobEffects.EXPOSURE.get())){
+        if (target != null && target.isAlive() && CamouflageScore.getEffectiveScore((Mob) (Object) this, target) > 0
+                && !target.hasEffect(SonaMobEffects.EXPOSURE.get())){
             if (!this.getSensing().hasLineOfSight(target)){
                 this.setLastHurtByPlayer(null);
                 this.setLastHurtByMob(null);

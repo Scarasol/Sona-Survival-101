@@ -39,7 +39,7 @@ float hash3(vec3 p) {
     return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453);
 }
 
-float noise3(vec3 p) {
+float infectionNoise(vec3 p) {
     vec3 i = floor(p);
     vec3 f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
@@ -95,7 +95,7 @@ void main() {
         float heightDensity = exp(-max(samplePosition.y - SeaLevel - 20.0, 0.0) * 0.012);
         vec3 noisePosition = samplePosition * vec3(0.018, 0.030, 0.018);
         noisePosition.xz += vec2(Time * 0.00035, Time * 0.00020);
-        float cloud = noise3(noisePosition);
+        float cloud = infectionNoise(noisePosition);
         float density = InfectionWeight * 0.009 * heightDensity * mix(0.35, 1.65, cloud);
         float segmentTransmittance = exp(-density * stepLength);
         vec3 scatteringColor = fogTint * mix(1.0, mix(0.88, 1.12, cloud), daylight);

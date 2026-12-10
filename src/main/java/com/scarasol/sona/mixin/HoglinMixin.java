@@ -26,7 +26,7 @@ public abstract class HoglinMixin extends Animal implements Enemy, HoglinBase {
     @WrapOperation(method = "hurt", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/damagesource/DamageSource;getEntity()Lnet/minecraft/world/entity/Entity;"))
     private Entity warpLastHurtMob(DamageSource instance, Operation<Entity> operation) {
         if (instance.getEntity() instanceof LivingEntity livingEntity && instance.isIndirect()) {
-            double score = CamouflageScore.getEffectiveScore(livingEntity);
+            double score = CamouflageScore.getEffectiveScore((Hoglin) (Object) this, livingEntity);
             if (score > 0) {
                 double distance = this.position().distanceTo(livingEntity.position());
                 if (livingEntity.hasEffect(SonaMobEffects.EXPOSURE.get())) {

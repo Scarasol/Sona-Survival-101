@@ -280,7 +280,9 @@ public abstract class LivingEntityMixin extends Entity implements ILivingEntityA
     @WrapOperation(method = "hurt", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/damagesource/DamageSource;getEntity()Lnet/minecraft/world/entity/Entity;"))
     private Entity warpLastHurtMob(DamageSource instance, Operation<Entity> operation) {
         if (instance.getEntity() instanceof LivingEntity livingEntity && this.getAttribute(Attributes.FOLLOW_RANGE) != null && instance.isIndirect()) {
-            double score = CamouflageScore.getEffectiveScore(livingEntity);
+            double score = (Object) this instanceof Mob observer
+                    ? CamouflageScore.getEffectiveScore(observer, livingEntity)
+                    : CamouflageScore.getEffectiveScore(livingEntity);
             if (score > 0) {
                 double distance = this.position().distanceTo(livingEntity.position());
                 if (livingEntity.hasEffect(SonaMobEffects.EXPOSURE.get())) {

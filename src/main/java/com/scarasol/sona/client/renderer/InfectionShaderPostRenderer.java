@@ -86,7 +86,7 @@ public class InfectionShaderPostRenderer {
             return;
         }
 
-        ensurePostTarget(mainTarget.width, mainTarget.height);
+        ensurePostTarget(mainTarget);
         if (infectionPostTarget == null) {
             return;
         }
@@ -163,13 +163,18 @@ public class InfectionShaderPostRenderer {
         return infectionPostWeight;
     }
 
-    private static void ensurePostTarget(int width, int height) {
-        if (infectionPostTarget != null && infectionPostTarget.width == width && infectionPostTarget.height == height) {
+    private static void ensurePostTarget(RenderTarget mainTarget) {
+        boolean stencil = mainTarget.isStencilEnabled();
+        if (infectionPostTarget != null && infectionPostTarget.width == mainTarget.width && infectionPostTarget.height == mainTarget.height
+                && infectionPostTarget.isStencilEnabled() == stencil) {
             return;
         }
 
         releasePostTarget();
-        infectionPostTarget = new TextureTarget(width, height, true, Minecraft.ON_OSX);
+        infectionPostTarget = new TextureTarget(mainTarget.width, mainTarget.height, true, Minecraft.ON_OSX);
+        if (stencil) {
+            infectionPostTarget.enableStencil();
+        }
         infectionPostTarget.setFilterMode(9728);
         GlStateManager._bindTexture(infectionPostTarget.getColorTextureId());
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR_MIPMAP_LINEAR);
