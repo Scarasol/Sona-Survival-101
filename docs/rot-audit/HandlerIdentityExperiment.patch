@@ -1,0 +1,596 @@
+diff --git a/src/main/java/com/scarasol/sona/SonaMod.java b/src/main/java/com/scarasol/sona/SonaMod.java
+index 1c4e5cf..5dcc09e 100644
+--- a/src/main/java/com/scarasol/sona/SonaMod.java
++++ b/src/main/java/com/scarasol/sona/SonaMod.java
+@@ -24,6 +24,14 @@ public class SonaMod
+ 
+     public SonaMod()
+     {
++        try {
++            if (!com.scarasol.sona.manager.RotTransactions.class
++                    .getDeclaredField("sona$handlerObservationInstalled").getBoolean(null)) {
++                throw new IllegalStateException("Handler observation marker is false");
++            }
++        } catch (ReflectiveOperationException failure) {
++            throw new IllegalStateException("Experimental Sona requires the early handler observation service jar", failure);
++        }
+         String configFile = "sona-common.toml";
+         CommonConfig.migrateCamouflageConfig(FMLPaths.CONFIGDIR.get().resolve(configFile));
+         ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, CommonConfig.SPEC, configFile);
+diff --git a/src/main/java/com/scarasol/sona/mixin/ItemStackMixin.java b/src/main/java/com/scarasol/sona/mixin/ItemStackMixin.java
+index ac8fab5..97e95f2 100644
+--- a/src/main/java/com/scarasol/sona/mixin/ItemStackMixin.java
++++ b/src/main/java/com/scarasol/sona/mixin/ItemStackMixin.java
+@@ -2,7 +2,7 @@ package com.scarasol.sona.mixin;
+ 
+ import com.scarasol.sona.configuration.CommonConfig;
+ import com.scarasol.sona.manager.ChatManager;
+-import com.scarasol.sona.manager.RotItemHandlerWrapper;
++import com.scarasol.sona.accessor.mixin.IRotItemHandlerOptional;
+ import com.scarasol.sona.manager.RotManager;
+ import com.scarasol.sona.manager.RotTransactions;
+ import com.scarasol.sona.manager.RustManager;
+@@ -53,15 +53,13 @@ public abstract class ItemStackMixin extends net.minecraftforge.common.capabilit
+     @Unique
+     private boolean init;
+ 
+-    @Unique
+-    private RotItemHandlerWrapper.Cache sona$rotCapabilities;
+-
+     @Override
+     public <T> LazyOptional<T> getCapability(Capability<T> capability, Direction side) {
+         LazyOptional<T> original = super.getCapability(capability, side);
+-        if (capability != ForgeCapabilities.ITEM_HANDLER || !original.isPresent()) return original;
+-        if (sona$rotCapabilities == null) sona$rotCapabilities = RotItemHandlerWrapper.Cache.forItemCapabilities();
+-        return sona$rotCapabilities.wrap(capability, original);
++        if (capability == ForgeCapabilities.ITEM_HANDLER && original.isPresent()) {
++            ((IRotItemHandlerOptional) (Object) original).sona$markItemHandler();
++        }
++        return original;
+     }
+ 
+     @Inject(method = "setCount", at = @At("HEAD"))
+diff --git a/src/main/java/com/scarasol/sona/manager/RotTransactions.java b/src/main/java/com/scarasol/sona/manager/RotTransactions.java
+index 246d7f5..366ab19 100644
+--- a/src/main/java/com/scarasol/sona/manager/RotTransactions.java
++++ b/src/main/java/com/scarasol/sona/manager/RotTransactions.java
+@@ -161,6 +161,110 @@ public final class RotTransactions {
+         return insert(window, targets, input, action);
+     }
+ 
++    // Experimental method-body entry/exit; the original handler remains the receiver.
++    public static final class HandlerInsert {
++        private final Window window;
++        private final boolean root;
++        private final List<Integer> targets;
++        private final ItemStack input, source;
++        private final Map<Integer, Integer> quantities = new HashMap<>();
++        private final InsertFrame frame;
++        private final Set<Integer> origin;
++        private boolean closed;
++
++        private HandlerInsert(Window window, boolean root, List<Integer> targets, ItemStack input) {
++            this.window = window;
++            this.root = root;
++            this.input = input;
++            this.targets = targets;
++            source = window.snapshot(input);
++            if (targets.contains(-1)) window.uncertainItems.add(source.getItem());
++            window.sampleAll(targets);
++            for (int id : targets) {
++                ItemStack initial = window.last.get(id);
++                quantities.put(id, initial != null && RotManager.sameGroup(initial, source) ? initial.getCount() : 0);
++            }
++            Set<Integer> activeOrigin = window.activeOrigin(input);
++            origin = activeOrigin.isEmpty() ? window.origin(input) : activeOrigin;
++            frame = new InsertFrame(window.insertFrame, window.journal.size());
++            window.insertFrame = frame;
++        }
++    }
++
++    public static HandlerInsert beginHandlerInsert(IItemHandler handler, ItemStack input, boolean simulate) {
++        if (simulate || input.isEmpty() || !enabled() || !serverOperation(null) || finishing()
++                || !RotManager.isRotTracked(input)) return null;
++        Window window = automationWindow(true);
++        boolean root = window == null;
++        if (root) {
++            window = new Window(null);
++            CURRENT.set(window);
++        }
++        try {
++            return new HandlerInsert(window, root, window.addHandlerSlots(handler), input);
++        } catch (Throwable failure) {
++            if (root) {
++                try { finish(window, failure); }
++                finally { CURRENT.remove(); }
++            }
++            throw failure;
++        }
++    }
++
++    public static ItemStack endHandlerInsert(HandlerInsert scope, ItemStack remainder, Throwable failure) {
++        if (scope == null || scope.closed) return remainder;
++        scope.closed = true;
++        Window window = scope.window;
++        try {
++            if (failure == null) {
++                window.sampleAll(scope.targets);
++                int accepted = Math.max(0, scope.source.getCount() - remainder.getCount());
++                int covered = 0;
++                for (Evidence child : scope.frame.children) {
++                    if (sameSource(scope.source, child.stack) && window.sameTargets(scope.targets, child.targets)) {
++                        covered += child.stack.getCount();
++                    }
++                }
++                int stored = 0;
++                List<Integer> grown = new ArrayList<>();
++                for (int id : scope.targets) {
++                    ItemStack current = window.last.get(id);
++                    if (current != null && RotManager.sameGroup(current, scope.source)) {
++                        int growth = current.getCount() - scope.quantities.get(id);
++                        if (growth > 0) {
++                            stored += growth;
++                            grown.add(id);
++                        }
++                    }
++                }
++                int incoming = Math.min(accepted - covered, stored);
++                if (incoming > 0 && window.inventoryTransferDepth == 0) {
++                    window.source(window.portion(scope.source, incoming), grown, scope.frame.event, scope.origin, scope.input);
++                }
++            }
++            return remainder;
++        } catch (Throwable error) {
++            failure = error;
++            throw error;
++        } finally {
++            window.insertFrame = scope.frame.parent;
++            if (scope.frame.parent != null) scope.frame.parent.children.addAll(scope.frame.children);
++            if (scope.root) {
++                try { finish(window, failure); }
++                finally { CURRENT.remove(); }
++            }
++        }
++    }
++
++    public static ItemStack finishObservedHandlerInsert(HandlerInsert scope, ItemStack remainder, Throwable failure,
++                                                        boolean entered) {
++        try {
++            return endHandlerInsert(scope, remainder, failure);
++        } finally {
++            RotHandlerObservation.leave(entered);
++        }
++    }
++
+     public static ItemStack runContainerInsert(Container container, ItemStack input, Level level,
+                                                Supplier<ItemStack> action) {
+         return runContainerInsert(container, -1, input, level, action);
+@@ -222,52 +326,13 @@ public final class RotTransactions {
+ 
+     private static ItemStack insert(Window window, List<Integer> targets,
+                                     ItemStack input, Supplier<ItemStack> action) {
+-        ItemStack source = window.snapshot(input);
+-        if (targets.contains(-1)) window.uncertainItems.add(source.getItem());
+-        Supplier<ItemStack> captured = () -> {
+-            window.sampleAll(targets);
+-            Map<Integer, Integer> quantities = new HashMap<>();
+-            for (int id : targets) {
+-                ItemStack initial = window.last.get(id);
+-                quantities.put(id, initial != null && RotManager.sameGroup(initial, source) ? initial.getCount() : 0);
+-            }
+-            InsertFrame frame = new InsertFrame(window.insertFrame, window.journal.size());
+-            Set<Integer> origin = window.activeOrigin(input);
+-            if (origin.isEmpty()) origin = window.origin(input);
+-            window.insertFrame = frame;
+-            try {
+-                ItemStack remainder = action.get();
+-                window.sampleAll(targets);
+-                int accepted = Math.max(0, source.getCount() - remainder.getCount());
+-                int covered = 0;
+-                for (Evidence child : frame.children) {
+-                    if (sameSource(source, child.stack) && window.sameTargets(targets, child.targets)) {
+-                        covered += child.stack.getCount();
+-                    }
+-                }
+-                int stored = 0;
+-                List<Integer> grown = new ArrayList<>();
+-                for (int id : targets) {
+-                    ItemStack current = window.last.get(id);
+-                    if (current != null && RotManager.sameGroup(current, source)) {
+-                        int growth = current.getCount() - quantities.get(id);
+-                        if (growth > 0) {
+-                            stored += growth;
+-                            grown.add(id);
+-                        }
+-                    }
+-                }
+-                int incoming = Math.min(accepted - covered, stored);
+-                if (incoming > 0 && window.inventoryTransferDepth == 0) {
+-                    window.source(window.portion(source, incoming), grown, frame.event, origin, input);
+-                }
+-                return remainder;
+-            } finally {
+-                window.insertFrame = frame.parent;
+-                if (frame.parent != null) frame.parent.children.addAll(frame.children);
+-            }
+-        };
+-        return captured.get();
++        HandlerInsert scope = new HandlerInsert(window, false, targets, input);
++        try {
++            return endHandlerInsert(scope, action.get(), null);
++        } catch (Throwable failure) {
++            endHandlerInsert(scope, null, failure);
++            throw failure;
++        }
+     }
+ 
+     private static <T> T run(Window window, Supplier<T> action) {
+@@ -505,6 +570,17 @@ public final class RotTransactions {
+         automationWindow(true);
+         beforeHandlerAccess(handler, slot);
+     }
++    public static void experimentBeforeExtraction(IItemHandler handler, int slot, boolean simulate) {
++        if (simulate) beforeHandlerAccess(handler, slot);
++        else beforeHandlerChange(handler, slot);
++    }
++
++    public static void experimentAfterExtraction(IItemHandler handler, int slot, ItemStack result, boolean simulate) {
++        if (!simulate) {
++            recordExtraction(handler, slot, result);
++            recordHandlerChange(handler, slot);
++        }
++    }
+ 
+     public static void recordHandlerRead(IItemHandler handler, int slot, ItemStack stack) {
+         ReadProbe probe = READING.get();
+diff --git a/src/gametest/java/com/scarasol/sona/rot/RotItemCapabilityTests.java b/src/gametest/java/com/scarasol/sona/rot/RotItemCapabilityTests.java
+index d2bfd3d..90e8473 100644
+--- a/src/gametest/java/com/scarasol/sona/rot/RotItemCapabilityTests.java
++++ b/src/gametest/java/com/scarasol/sona/rot/RotItemCapabilityTests.java
+@@ -2,6 +2,7 @@ package com.scarasol.sona.rot;
+ 
+ import com.mojang.authlib.GameProfile;
+ import com.scarasol.sona.manager.RotItemHandlerWrapper;
++import com.scarasol.sona.manager.RotHandlerObservation;
+ import com.scarasol.sona.manager.RotManager;
+ import com.scarasol.sona.manager.RotTransactions;
+ import net.minecraft.core.BlockPos;
+@@ -92,12 +93,15 @@ public final class RotItemCapabilityTests {
+         LazyOptional<IItemHandler> queried = owner.getCapability(ForgeCapabilities.ITEM_HANDLER);
+         helper.assertTrue(queried.isPresent() && resolutions.get() == 0,
+                 "An item query must not resolve even an already observed class");
++        helper.assertTrue(!RotHandlerObservation.registered(original), "Query is not an eager registration");
+         helper.assertTrue(queried == owner.getCapability(ForgeCapabilities.ITEM_HANDLER, Direction.SOUTH),
+                 "Queries that return the same provider optional must reuse one view");
++        helper.assertTrue(queried == provided, "Provider optional identity must be preserved");
+         ConcreteItemHandler handler = (ConcreteItemHandler) queried.orElseThrow(
+                 () -> new AssertionError("Forge did not attach the concrete handler fixture"));
+         helper.assertTrue(handler == original && resolutions.get() == 1,
+                 "Observed handlers keep their original concrete object and resolve once");
++        helper.assertTrue(RotHandlerObservation.registered(original), "Resolution registers original identity");
+         handler.setStackInSlot(0, food(helper, 10, 80));
+         helper.assertTrue(handler.insertItem(0, food(helper, 2, 20), true).isEmpty(),
+                 "Simulated insert reports acceptance");
+@@ -138,9 +142,9 @@ public final class RotItemCapabilityTests {
+                 "Invalidation must propagate even before resolution and must not call the supplier");
+ 
+         IItemHandlerModifiable handler = capability(owner, Direction.NORTH);
+-        helper.assertTrue(handler instanceof RotItemHandlerWrapper
++        helper.assertTrue(handler == original && queried == provided
+                         && capability(owner, Direction.SOUTH) == handler,
+-                "Unobserved concrete implementation must use one wrapper across separate sided opt-ins");
++                "Concrete implementation must remain the original handler across sided opt-ins");
+         handler.setStackInSlot(0, food(helper, 10, 80));
+         ItemStack before = original.getStackInSlot(0);
+         helper.assertTrue(handler.insertItem(0, food(helper, 2, 20), true).isEmpty(),
+@@ -149,6 +153,12 @@ public final class RotItemCapabilityTests {
+         helper.assertTrue(RotManager.sameFullStack(before, original.getStackInSlot(0)),
+                 "Simulation must not change count or stored rot/time");
+         original.writes = 0;
++        try {
++            handler.insertItem(0, food(helper, 3, 20), false);
++            helper.fail("Expected handler's native exception");
++        } catch (IllegalArgumentException expected) {
++            helper.assertTrue("fixture failure".equals(expected.getMessage()), "Original exception propagated");
++        }
+         helper.assertTrue(handler.insertItem(0, food(helper, 2, 20), false).isEmpty(), "Real direct insert accepts food");
+         check(helper, original.getStackInSlot(0), 12, 70);
+         helper.assertTrue(original.writes == 1, "Generic wrapper must persist exactly one correction");
+@@ -157,8 +167,8 @@ public final class RotItemCapabilityTests {
+ 
+         queried.invalidate();
+         var refreshed = owner.getCapability(ForgeCapabilities.ITEM_HANDLER, Direction.NORTH);
+-        helper.assertTrue(provided.isPresent() && refreshed != queried && refreshed.orElseThrow(AssertionError::new) == handler,
+-                "Invalidating a consumer view must not revoke the provider or poison subsequent queries");
++        helper.assertTrue(!provided.isPresent() && !refreshed.isPresent(),
++                "Queries return the provider's optional itself");
+         provided.invalidate();
+         helper.assertTrue(!refreshed.isPresent() && alias.isPresent()
+                         && capability(owner, Direction.SOUTH) == handler,
+@@ -166,13 +176,68 @@ public final class RotItemCapabilityTests {
+         helper.succeed();
+     }
+ 
++    @GameTest(template = "rot_empty")
++    public static void itemIdentityGateDoesNotEnrollEqualUnregisteredInstances(GameTestHelper helper) {
++        CustomHandler registered = new CustomHandler();
++        CustomHandler unregistered = new CustomHandler();
++        helper.assertTrue(registered.equals(unregistered) && registered != unregistered,
++                "Fixture equality must not imply object identity");
++        LazyOptional<IItemHandler> provided = LazyOptional.of(() -> registered);
++        helper.assertTrue(provided.orElseThrow(AssertionError::new) == registered
++                && !RotHandlerObservation.registered(registered), "Non-item resolution alone is not registration");
++        ItemStack owner = attachedItem(Items.BRICK, ignored -> provided);
++        helper.assertTrue(RotHandlerObservation.registered(registered)
++                        && !RotHandlerObservation.registered(unregistered),
++                "Item query marks an already-resolved optional, never an equal distinct instance");
++        registered.setStackInSlot(0, food(helper, 10, 80));
++        unregistered.setStackInSlot(0, food(helper, 10, 80));
++        try {
++            registered.insertItem(0, food(helper, 3, 20), false);
++            helper.fail("Expected native exception");
++        } catch (IllegalArgumentException expected) {
++            helper.assertTrue("fixture failure".equals(expected.getMessage()), "Original exception escaped");
++        }
++        for (Runnable invalid : List.<Runnable>of(() -> registered.getStackInSlot(-1),
++                () -> registered.setStackInSlot(-1, ItemStack.EMPTY),
++                () -> registered.extractItem(-1, 1, false))) {
++            try {
++                invalid.run();
++                helper.fail("Expected native slot exception");
++            } catch (IllegalArgumentException expected) {
++                helper.assertTrue("fixture slot".equals(expected.getMessage()), "Native read/write/extract exception escaped");
++            }
++        }
++        helper.assertTrue(unregistered.insertItem(0, food(helper, 2, 20), false).isEmpty(),
++                "Unregistered direct operation keeps native semantics after registered failure");
++        check(helper, unregistered.getStackInSlot(0), 12, 80);
++        helper.assertTrue(registered.insertItem(0, food(helper, 2, 20), false).isEmpty(), "Registered insert succeeds");
++        check(helper, capability(owner, null).getStackInSlot(0), 12, 70);
++        helper.succeed();
++    }
++
++    @GameTest(template = "rot_empty")
++    public static void registeredOuterObservesNestedUnregisteredDelegateOnlyDuringInvocation(GameTestHelper helper) {
++        CustomHandler child = new CustomHandler();
++        IItemHandlerModifiable outer = new CombinedInvWrapper(new RangedWrapper(child, 0, 1));
++        child.setStackInSlot(0, food(helper, 10, 80));
++        ItemStack owner = attachedItem(Items.CLAY_BALL, ignored -> LazyOptional.of(() -> outer));
++        helper.assertTrue(capability(owner, null) == outer && RotHandlerObservation.registered(outer)
++                && !RotHandlerObservation.registered(child), "Only resolved outer instance is registered");
++        helper.assertTrue(outer.insertItem(0, food(helper, 2, 20), false).isEmpty(), "Nested direct insert accepts");
++        check(helper, child.getStackInSlot(0), 12, 70);
++        helper.assertTrue(!RotHandlerObservation.registered(child), "Nested delegate is not permanently enrolled");
++        helper.assertTrue(child.insertItem(0, food(helper, 2, 20), false).isEmpty(), "Unrelated direct call accepts");
++        check(helper, child.getStackInSlot(0), 14, 70);
++        helper.succeed();
++    }
++
+     @GameTest(template = "rot_empty")
+     public static void overridingOneInventoryMethodRequiresGenericObservation(GameTestHelper helper) {
+         OverriddenHandler original = new OverriddenHandler();
+         ItemStack owner = attachedItem(Items.BOWL, ignored -> LazyOptional.of(() -> original));
+         IItemHandlerModifiable handler = capability(owner, null);
+-        helper.assertTrue(handler instanceof RotItemHandlerWrapper,
+-                "Overriding the exact insertion signature must not pass the concrete subclass through");
++        helper.assertTrue(handler == original,
++                "Overriding the exact insertion signature must preserve concrete subclass identity");
+         handler.setStackInSlot(0, food(helper, 10, 80));
+         helper.assertTrue(handler.insertItem(0, food(helper, 2, 20), false).isEmpty(), "Overridden insert accepts food");
+         check(helper, original.getStackInSlot(0), 12, 70);
+@@ -187,8 +252,8 @@ public final class RotItemCapabilityTests {
+         IItemHandlerModifiable outer = new CombinedInvWrapper(new RangedWrapper(inner, 0, 1));
+         ItemStack owner = attachedItem(Items.FLINT, ignored -> LazyOptional.of(() -> outer));
+         IItemHandlerModifiable first = capability(owner, null);
+-        helper.assertTrue(first instanceof RotItemHandlerWrapper,
+-                "Forwarding classes with arbitrary children are not inherently fully observed");
++        helper.assertTrue(first == outer,
++                "Forwarding classes retain original identity");
+         ItemStack other = attachedItem(Items.STRING, ignored -> LazyOptional.of(() -> first));
+         IItemHandlerModifiable second = capability(other, null);
+         helper.assertTrue(first == second, "Re-exposing an observed capability must not stack another generic wrapper");
+@@ -205,7 +270,7 @@ public final class RotItemCapabilityTests {
+     public static void realQuarkCapabilityRetainsNativeSemanticsAndStableHandling(GameTestHelper helper) {
+         ItemStack backpack = new ItemStack(BackpackModule.backpack);
+         IItemHandlerModifiable handler = capability(backpack, null);
+-        helper.assertTrue(handler instanceof RotItemHandlerWrapper, "Quark uses generic observation");
++        helper.assertTrue(handler instanceof ProxiedItemStackHandler, "Quark retains original concrete type");
+         handler.setStackInSlot(0, food(helper, 10, 80));
+         ItemStack before = handler.getStackInSlot(0);
+         for (int i = 0; i < 1000; i++) {
+@@ -356,35 +421,48 @@ public final class RotItemCapabilityTests {
+     }
+ 
+     private static final class CustomHandler implements IItemHandlerModifiable {
+-        private ItemStack stored = ItemStack.EMPTY;
++        private net.minecraft.nbt.CompoundTag stored = new net.minecraft.nbt.CompoundTag();
+         int writes;
+ 
++        @Override public boolean equals(Object other) { return other instanceof CustomHandler; }
++        @Override public int hashCode() { return 1; }
++
+         @Override public int getSlots() { return 1; }
+-        @Override public ItemStack getStackInSlot(int slot) { return stored.copy(); }
++        @Override public ItemStack getStackInSlot(int slot) {
++            if (slot != 0) throw new IllegalArgumentException("fixture slot");
++            return ItemStack.of(stored);
++        }
+         @Override public int getSlotLimit(int slot) { return 64; }
+         @Override public boolean isItemValid(int slot, ItemStack stack) { return true; }
+ 
+         @Override
+         public void setStackInSlot(int slot, ItemStack stack) {
+-            stored = stack.copy();
++            if (slot != 0) throw new IllegalArgumentException("fixture slot");
++            stored = stack.save(new net.minecraft.nbt.CompoundTag());
+             writes++;
+         }
+ 
+         @Override
+         public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+-            if (!stored.isEmpty() && !RotManager.sameGroup(stored, stack)) return stack;
+-            int accepted = Math.min(stack.getCount(), getSlotLimit(slot) - stored.getCount());
++            if (stack.getCount() == 3) throw new IllegalArgumentException("fixture failure");
++            ItemStack current = ItemStack.of(stored);
++            if (!current.isEmpty() && !RotManager.sameGroup(current, stack)) return stack;
++            int accepted = Math.min(stack.getCount(), getSlotLimit(slot) - current.getCount());
+             if (accepted > 0 && !simulate) {
+-                stored = (stored.isEmpty() ? stack : stored).copyWithCount(stored.getCount() + accepted);
++                stored = (current.isEmpty() ? stack : current).copyWithCount(current.getCount() + accepted)
++                        .save(new net.minecraft.nbt.CompoundTag());
+             }
+             return stack.copyWithCount(stack.getCount() - accepted);
+         }
+ 
+         @Override
+         public ItemStack extractItem(int slot, int amount, boolean simulate) {
+-            int removed = Math.min(amount, stored.getCount());
+-            ItemStack result = stored.copyWithCount(removed);
+-            if (!simulate) stored = stored.copyWithCount(stored.getCount() - removed);
++            if (slot != 0) throw new IllegalArgumentException("fixture slot");
++            ItemStack current = ItemStack.of(stored);
++            int removed = Math.min(amount, current.getCount());
++            ItemStack result = current.copyWithCount(removed);
++            if (!simulate) stored = current.copyWithCount(current.getCount() - removed)
++                    .save(new net.minecraft.nbt.CompoundTag());
+             return result;
+         }
+     }
+diff --git a/src/main/resources/sona.mixins.json b/src/main/resources/sona.mixins.json
+index 31768cd..b643cb5 100644
+--- a/src/main/resources/sona.mixins.json
++++ b/src/main/resources/sona.mixins.json
+@@ -26,6 +26,7 @@
+     "ItemEntityMixin",
+     "ItemStackHandlerMixin",
+     "ItemStackMixin",
++    "LazyOptionalMixin",
+     "LevelChunkMixin",
+     "LevelChunkSectionMixin",
+     "LivingEntityMixin",
+diff --git a/src/main/java/com/scarasol/sona/manager/RotHandlerObservation.java b/src/main/java/com/scarasol/sona/manager/RotHandlerObservation.java
+new file mode 100644
+index 0000000..7e1463e
+--- /dev/null
++++ b/src/main/java/com/scarasol/sona/manager/RotHandlerObservation.java
+@@ -0,0 +1,63 @@
++package com.scarasol.sona.manager;
++
++import net.minecraftforge.items.IItemHandler;
++
++import java.lang.ref.ReferenceQueue;
++import java.lang.ref.WeakReference;
++import java.util.HashSet;
++import java.util.Set;
++
++public final class RotHandlerObservation {
++    private static final ReferenceQueue<IItemHandler> COLLECTED = new ReferenceQueue<>();
++    private static final Set<IdentityRef> REGISTERED = new HashSet<>();
++    private static final ThreadLocal<int[]> ACTIVE = new ThreadLocal<>();
++
++    private RotHandlerObservation() {}
++
++    private static final class IdentityRef extends WeakReference<IItemHandler> {
++        private final int hash;
++
++        IdentityRef(IItemHandler handler, ReferenceQueue<IItemHandler> queue) {
++            super(handler, queue);
++            hash = System.identityHashCode(handler);
++        }
++
++        @Override public int hashCode() { return hash; }
++        @Override public boolean equals(Object other) {
++            if (this == other) return true;
++            IItemHandler handler = get();
++            return handler != null && other instanceof IdentityRef reference && handler == reference.get();
++        }
++    }
++
++    private static void reap() {
++        for (var expired = COLLECTED.poll(); expired != null; expired = COLLECTED.poll()) REGISTERED.remove(expired);
++    }
++
++    public static synchronized void register(IItemHandler handler) {
++        reap();
++        REGISTERED.add(new IdentityRef(handler, COLLECTED));
++    }
++
++    public static synchronized boolean registered(IItemHandler handler) {
++        reap();
++        return REGISTERED.contains(new IdentityRef(handler, null));
++    }
++
++    public static boolean enter(IItemHandler handler) {
++        int[] depth = ACTIVE.get();
++        if (depth != null) {
++            depth[0]++;
++            return true;
++        }
++        if (!registered(handler)) return false;
++        ACTIVE.set(new int[] {1});
++        return true;
++    }
++
++    public static void leave(boolean entered) {
++        if (!entered) return;
++        int[] depth = ACTIVE.get();
++        if (--depth[0] == 0) ACTIVE.remove();
++    }
++}
+diff --git a/src/main/java/com/scarasol/sona/accessor/mixin/IRotItemHandlerOptional.java b/src/main/java/com/scarasol/sona/accessor/mixin/IRotItemHandlerOptional.java
+new file mode 100644
+index 0000000..f50cb99
+--- /dev/null
++++ b/src/main/java/com/scarasol/sona/accessor/mixin/IRotItemHandlerOptional.java
+@@ -0,0 +1,5 @@
++package com.scarasol.sona.accessor.mixin;
++
++public interface IRotItemHandlerOptional {
++    void sona$markItemHandler();
++}
+diff --git a/src/main/java/com/scarasol/sona/mixin/LazyOptionalMixin.java b/src/main/java/com/scarasol/sona/mixin/LazyOptionalMixin.java
+new file mode 100644
+index 0000000..0ff05e0
+--- /dev/null
++++ b/src/main/java/com/scarasol/sona/mixin/LazyOptionalMixin.java
+@@ -0,0 +1,40 @@
++package com.scarasol.sona.mixin;
++
++import com.scarasol.sona.accessor.mixin.IRotItemHandlerOptional;
++import com.scarasol.sona.manager.RotHandlerObservation;
++import net.minecraftforge.common.util.LazyOptional;
++import net.minecraftforge.items.IItemHandler;
++import org.apache.commons.lang3.mutable.Mutable;
++import org.spongepowered.asm.mixin.Final;
++import org.spongepowered.asm.mixin.Mixin;
++import org.spongepowered.asm.mixin.Shadow;
++import org.spongepowered.asm.mixin.Unique;
++import org.spongepowered.asm.mixin.injection.At;
++import org.spongepowered.asm.mixin.injection.Inject;
++import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
++
++@Mixin(value = LazyOptional.class, remap = false)
++public abstract class LazyOptionalMixin<T> implements IRotItemHandlerOptional {
++    @Shadow @Final private Object lock;
++    @Shadow private Mutable<T> resolved;
++    @Shadow private boolean isValid;
++    @Unique private volatile boolean sona$itemHandler;
++
++    @Override
++    public void sona$markItemHandler() {
++        synchronized (lock) {
++            if (!isValid) return;
++            sona$itemHandler = true;
++            if (resolved != null && resolved.getValue() instanceof IItemHandler handler) {
++                RotHandlerObservation.register(handler);
++            }
++        }
++    }
++
++    @Inject(method = "getValue", at = @At("RETURN"))
++    private void sona$registerItemHandler(CallbackInfoReturnable<T> cir) {
++        if (sona$itemHandler && isValid && cir.getReturnValue() instanceof IItemHandler handler) {
++            RotHandlerObservation.register(handler);
++        }
++    }
++}
