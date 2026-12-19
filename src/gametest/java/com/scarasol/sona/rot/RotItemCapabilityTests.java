@@ -2,6 +2,7 @@ package com.scarasol.sona.rot;
 
 import com.mojang.authlib.GameProfile;
 import com.scarasol.sona.manager.RotItemHandlerWrapper;
+import com.scarasol.sona.manager.RotHandlerObservation;
 import com.scarasol.sona.manager.RotManager;
 import com.scarasol.sona.manager.RotTransactions;
 import net.minecraft.core.BlockPos;
@@ -92,12 +93,15 @@ public final class RotItemCapabilityTests {
         LazyOptional<IItemHandler> queried = owner.getCapability(ForgeCapabilities.ITEM_HANDLER);
         helper.assertTrue(queried.isPresent() && resolutions.get() == 0,
                 "An item query must not resolve even an already observed class");
+        helper.assertTrue(!RotHandlerObservation.registered(original), "Query is not an eager registration");
         helper.assertTrue(queried == owner.getCapability(ForgeCapabilities.ITEM_HANDLER, Direction.SOUTH),
                 "Queries that return the same provider optional must reuse one view");
+        helper.assertTrue(queried == provided, "Provider optional identity must be preserved");
         ConcreteItemHandler handler = (ConcreteItemHandler) queried.orElseThrow(
                 () -> new AssertionError("Forge did not attach the concrete handler fixture"));
         helper.assertTrue(handler == original && resolutions.get() == 1,
                 "Observed handlers keep their original concrete object and resolve once");
+        helper.assertTrue(RotHandlerObservation.registered(original), "Resolution registers original identity");
         handler.setStackInSlot(0, food(helper, 10, 80));
         helper.assertTrue(handler.insertItem(0, food(helper, 2, 20), true).isEmpty(),
                 "Simulated insert reports acceptance");
@@ -138,9 +142,9 @@ public final class RotItemCapabilityTests {
                 "Invalidation must propagate even before resolution and must not call the supplier");
 
         IItemHandlerModifiable handler = capability(owner, Direction.NORTH);
-        helper.assertTrue(handler instanceof RotItemHandlerWrapper
+        helper.assertTrue(handler == original && queried == provided
                         && capability(owner, Direction.SOUTH) == handler,
-                "Unobserved concrete implementation must use one wrapper across separate sided opt-ins");
+                "Concrete implementation must remain the original handler across sided opt-ins");
         handler.setStackInSlot(0, food(helper, 10, 80));
         ItemStack before = original.getStackInSlot(0);
         helper.assertTrue(handler.insertItem(0, food(helper, 2, 20), true).isEmpty(),
@@ -149,6 +153,12 @@ public final class RotItemCapabilityTests {
         helper.assertTrue(RotManager.sameFullStack(before, original.getStackInSlot(0)),
                 "Simulation must not change count or stored rot/time");
         original.writes = 0;
+        try {
+            handler.insertItem(0, food(helper, 3, 20), false);
+            helper.fail("Expected handler's native exception");
+        } catch (IllegalArgumentException expected) {
+            helper.assertTrue("fixture failure".equals(expected.getMessage()), "Original exception propagated");
+        }
         helper.assertTrue(handler.insertItem(0, food(helper, 2, 20), false).isEmpty(), "Real direct insert accepts food");
         check(helper, original.getStackInSlot(0), 12, 70);
         helper.assertTrue(original.writes == 1, "Generic wrapper must persist exactly one correction");
@@ -157,8 +167,8 @@ public final class RotItemCapabilityTests {
 
         queried.invalidate();
         var refreshed = owner.getCapability(ForgeCapabilities.ITEM_HANDLER, Direction.NORTH);
-        helper.assertTrue(provided.isPresent() && refreshed != queried && refreshed.orElseThrow(AssertionError::new) == handler,
-                "Invalidating a consumer view must not revoke the provider or poison subsequent queries");
+        helper.assertTrue(!provided.isPresent() && !refreshed.isPresent(),
+                "Queries return the provider's optional itself");
         provided.invalidate();
         helper.assertTrue(!refreshed.isPresent() && alias.isPresent()
                         && capability(owner, Direction.SOUTH) == handler,
@@ -167,12 +177,67 @@ public final class RotItemCapabilityTests {
     }
 
     @GameTest(template = "rot_empty")
+    public static void itemIdentityGateDoesNotEnrollEqualUnregisteredInstances(GameTestHelper helper) {
+        CustomHandler registered = new CustomHandler();
+        CustomHandler unregistered = new CustomHandler();
+        helper.assertTrue(registered.equals(unregistered) && registered != unregistered,
+                "Fixture equality must not imply object identity");
+        LazyOptional<IItemHandler> provided = LazyOptional.of(() -> registered);
+        helper.assertTrue(provided.orElseThrow(AssertionError::new) == registered
+                && !RotHandlerObservation.registered(registered), "Non-item resolution alone is not registration");
+        ItemStack owner = attachedItem(Items.BRICK, ignored -> provided);
+        helper.assertTrue(RotHandlerObservation.registered(registered)
+                        && !RotHandlerObservation.registered(unregistered),
+                "Item query marks an already-resolved optional, never an equal distinct instance");
+        registered.setStackInSlot(0, food(helper, 10, 80));
+        unregistered.setStackInSlot(0, food(helper, 10, 80));
+        try {
+            registered.insertItem(0, food(helper, 3, 20), false);
+            helper.fail("Expected native exception");
+        } catch (IllegalArgumentException expected) {
+            helper.assertTrue("fixture failure".equals(expected.getMessage()), "Original exception escaped");
+        }
+        for (Runnable invalid : List.<Runnable>of(() -> registered.getStackInSlot(-1),
+                () -> registered.setStackInSlot(-1, ItemStack.EMPTY),
+                () -> registered.extractItem(-1, 1, false))) {
+            try {
+                invalid.run();
+                helper.fail("Expected native slot exception");
+            } catch (IllegalArgumentException expected) {
+                helper.assertTrue("fixture slot".equals(expected.getMessage()), "Native read/write/extract exception escaped");
+            }
+        }
+        helper.assertTrue(unregistered.insertItem(0, food(helper, 2, 20), false).isEmpty(),
+                "Unregistered direct operation keeps native semantics after registered failure");
+        check(helper, unregistered.getStackInSlot(0), 12, 80);
+        helper.assertTrue(registered.insertItem(0, food(helper, 2, 20), false).isEmpty(), "Registered insert succeeds");
+        check(helper, capability(owner, null).getStackInSlot(0), 12, 70);
+        helper.succeed();
+    }
+
+    @GameTest(template = "rot_empty")
+    public static void registeredOuterObservesNestedUnregisteredDelegateOnlyDuringInvocation(GameTestHelper helper) {
+        CustomHandler child = new CustomHandler();
+        IItemHandlerModifiable outer = new CombinedInvWrapper(new RangedWrapper(child, 0, 1));
+        child.setStackInSlot(0, food(helper, 10, 80));
+        ItemStack owner = attachedItem(Items.CLAY_BALL, ignored -> LazyOptional.of(() -> outer));
+        helper.assertTrue(capability(owner, null) == outer && RotHandlerObservation.registered(outer)
+                && !RotHandlerObservation.registered(child), "Only resolved outer instance is registered");
+        helper.assertTrue(outer.insertItem(0, food(helper, 2, 20), false).isEmpty(), "Nested direct insert accepts");
+        check(helper, child.getStackInSlot(0), 12, 70);
+        helper.assertTrue(!RotHandlerObservation.registered(child), "Nested delegate is not permanently enrolled");
+        helper.assertTrue(child.insertItem(0, food(helper, 2, 20), false).isEmpty(), "Unrelated direct call accepts");
+        check(helper, child.getStackInSlot(0), 14, 70);
+        helper.succeed();
+    }
+
+    @GameTest(template = "rot_empty")
     public static void overridingOneInventoryMethodRequiresGenericObservation(GameTestHelper helper) {
         OverriddenHandler original = new OverriddenHandler();
         ItemStack owner = attachedItem(Items.BOWL, ignored -> LazyOptional.of(() -> original));
         IItemHandlerModifiable handler = capability(owner, null);
-        helper.assertTrue(handler instanceof RotItemHandlerWrapper,
-                "Overriding the exact insertion signature must not pass the concrete subclass through");
+        helper.assertTrue(handler == original,
+                "Overriding the exact insertion signature must preserve concrete subclass identity");
         handler.setStackInSlot(0, food(helper, 10, 80));
         helper.assertTrue(handler.insertItem(0, food(helper, 2, 20), false).isEmpty(), "Overridden insert accepts food");
         check(helper, original.getStackInSlot(0), 12, 70);
@@ -187,8 +252,8 @@ public final class RotItemCapabilityTests {
         IItemHandlerModifiable outer = new CombinedInvWrapper(new RangedWrapper(inner, 0, 1));
         ItemStack owner = attachedItem(Items.FLINT, ignored -> LazyOptional.of(() -> outer));
         IItemHandlerModifiable first = capability(owner, null);
-        helper.assertTrue(first instanceof RotItemHandlerWrapper,
-                "Forwarding classes with arbitrary children are not inherently fully observed");
+        helper.assertTrue(first == outer,
+                "Forwarding classes retain original identity");
         ItemStack other = attachedItem(Items.STRING, ignored -> LazyOptional.of(() -> first));
         IItemHandlerModifiable second = capability(other, null);
         helper.assertTrue(first == second, "Re-exposing an observed capability must not stack another generic wrapper");
@@ -205,7 +270,7 @@ public final class RotItemCapabilityTests {
     public static void realQuarkCapabilityRetainsNativeSemanticsAndStableHandling(GameTestHelper helper) {
         ItemStack backpack = new ItemStack(BackpackModule.backpack);
         IItemHandlerModifiable handler = capability(backpack, null);
-        helper.assertTrue(handler instanceof RotItemHandlerWrapper, "Quark uses generic observation");
+        helper.assertTrue(handler instanceof ProxiedItemStackHandler, "Quark retains original concrete type");
         handler.setStackInSlot(0, food(helper, 10, 80));
         ItemStack before = handler.getStackInSlot(0);
         for (int i = 0; i < 1000; i++) {
@@ -219,6 +284,8 @@ public final class RotItemCapabilityTests {
                 "Both simulations preserve quantity, rot and time");
         helper.assertTrue(handler.insertItem(0, food(helper, 2, 20), false).isEmpty(), "Native insertion accepts food");
         check(helper, new ProxiedItemStackHandler(backpack, 27).getStackInSlot(0), 2, 20);
+        helper.assertTrue(handler.insertItem(0, food(helper, 10, 80), false).isEmpty(), "Larger replacement accepted");
+        check(helper, new ProxiedItemStackHandler(backpack, 27).getStackInSlot(0), 10, 80);
         helper.succeed();
     }
 
@@ -356,35 +423,48 @@ public final class RotItemCapabilityTests {
     }
 
     private static final class CustomHandler implements IItemHandlerModifiable {
-        private ItemStack stored = ItemStack.EMPTY;
+        private net.minecraft.nbt.CompoundTag stored = new net.minecraft.nbt.CompoundTag();
         int writes;
 
+        @Override public boolean equals(Object other) { return other instanceof CustomHandler; }
+        @Override public int hashCode() { return 1; }
+
         @Override public int getSlots() { return 1; }
-        @Override public ItemStack getStackInSlot(int slot) { return stored.copy(); }
+        @Override public ItemStack getStackInSlot(int slot) {
+            if (slot != 0) throw new IllegalArgumentException("fixture slot");
+            return ItemStack.of(stored);
+        }
         @Override public int getSlotLimit(int slot) { return 64; }
         @Override public boolean isItemValid(int slot, ItemStack stack) { return true; }
 
         @Override
         public void setStackInSlot(int slot, ItemStack stack) {
-            stored = stack.copy();
+            if (slot != 0) throw new IllegalArgumentException("fixture slot");
+            stored = stack.save(new net.minecraft.nbt.CompoundTag());
             writes++;
         }
 
         @Override
         public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
-            if (!stored.isEmpty() && !RotManager.sameGroup(stored, stack)) return stack;
-            int accepted = Math.min(stack.getCount(), getSlotLimit(slot) - stored.getCount());
+            if (stack.getCount() == 3) throw new IllegalArgumentException("fixture failure");
+            ItemStack current = ItemStack.of(stored);
+            if (!current.isEmpty() && !RotManager.sameGroup(current, stack)) return stack;
+            int accepted = Math.min(stack.getCount(), getSlotLimit(slot) - current.getCount());
             if (accepted > 0 && !simulate) {
-                stored = (stored.isEmpty() ? stack : stored).copyWithCount(stored.getCount() + accepted);
+                stored = (current.isEmpty() ? stack : current).copyWithCount(current.getCount() + accepted)
+                        .save(new net.minecraft.nbt.CompoundTag());
             }
             return stack.copyWithCount(stack.getCount() - accepted);
         }
 
         @Override
         public ItemStack extractItem(int slot, int amount, boolean simulate) {
-            int removed = Math.min(amount, stored.getCount());
-            ItemStack result = stored.copyWithCount(removed);
-            if (!simulate) stored = stored.copyWithCount(stored.getCount() - removed);
+            if (slot != 0) throw new IllegalArgumentException("fixture slot");
+            ItemStack current = ItemStack.of(stored);
+            int removed = Math.min(amount, current.getCount());
+            ItemStack result = current.copyWithCount(removed);
+            if (!simulate) stored = current.copyWithCount(current.getCount() - removed)
+                    .save(new net.minecraft.nbt.CompoundTag());
             return result;
         }
     }

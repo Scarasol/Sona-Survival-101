@@ -2,7 +2,7 @@ package com.scarasol.sona.mixin;
 
 import com.scarasol.sona.configuration.CommonConfig;
 import com.scarasol.sona.manager.ChatManager;
-import com.scarasol.sona.manager.RotItemHandlerWrapper;
+import com.scarasol.sona.accessor.mixin.IRotItemHandlerOptional;
 import com.scarasol.sona.manager.RotManager;
 import com.scarasol.sona.manager.RotTransactions;
 import com.scarasol.sona.manager.RustManager;
@@ -53,15 +53,13 @@ public abstract class ItemStackMixin extends net.minecraftforge.common.capabilit
     @Unique
     private boolean init;
 
-    @Unique
-    private RotItemHandlerWrapper.Cache sona$rotCapabilities;
-
     @Override
     public <T> LazyOptional<T> getCapability(Capability<T> capability, Direction side) {
         LazyOptional<T> original = super.getCapability(capability, side);
-        if (capability != ForgeCapabilities.ITEM_HANDLER || !original.isPresent()) return original;
-        if (sona$rotCapabilities == null) sona$rotCapabilities = RotItemHandlerWrapper.Cache.forItemCapabilities();
-        return sona$rotCapabilities.wrap(capability, original);
+        if (capability == ForgeCapabilities.ITEM_HANDLER && original.isPresent()) {
+            ((IRotItemHandlerOptional) (Object) original).sona$markItemHandler();
+        }
+        return original;
     }
 
     @Inject(method = "setCount", at = @At("HEAD"))

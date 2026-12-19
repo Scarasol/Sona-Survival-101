@@ -21,6 +21,8 @@ public final class HandlerIdentityTransformationProbe implements ITransformation
     private static final String STACK = "Lnet/minecraft/world/item/ItemStack;";
     private static final String TX = "com/scarasol/sona/manager/RotTransactions";
     private static final String OBSERVATION = "com/scarasol/sona/manager/RotHandlerObservation";
+    private static final String MARKED = OBSERVATION + "$Marked";
+    private static final String REGISTERED = "sona$handlerRegistration";
     private static final String SCOPE = "L" + TX + "$HandlerInsert;";
 
     @Override public String name() { return "sona_handler_identity_experiment"; }
@@ -40,7 +42,12 @@ public final class HandlerIdentityTransformationProbe implements ITransformation
         for (String candidate : classes.keySet()) {
             if (candidate.startsWith("com/scarasol/sona/manager/RotItemHandlerWrapper")) continue;
             if (handler(candidate, classes, new HashSet<>())) {
-                targets.add(ITransformer.Target.targetClass(candidate.replace('/', '.')));
+                // The inherited body may belong to an ordinary superclass.
+                for (String owner = candidate; owner != null && classes.containsKey(owner); ) {
+                    if (!targets.add(ITransformer.Target.targetClass(owner.replace('/', '.')))) break;
+                    var parent = classes.get(owner).parent();
+                    owner = parent == null ? null : parent.getInternalName();
+                }
             }
         }
         System.out.println("SONA IDENTITY EXPERIMENT: scanned " + classes.size() + " classes; targeted " + targets.size());
@@ -72,31 +79,92 @@ public final class HandlerIdentityTransformationProbe implements ITransformation
         }
         @Override public ClassNode transform(ClassNode node, ITransformerVotingContext context) {
             if (node.name.equals(TX)) {
-                node.fields.add(new FieldNode(ACC_PUBLIC | ACC_STATIC | ACC_FINAL | ACC_SYNTHETIC,
-                        "sona$handlerObservationInstalled", "Z", null, 1));
+                if (node.fields.stream().noneMatch(field -> field.name.equals("sona$handlerObservationInstalled"))) {
+                    node.fields.add(new FieldNode(ACC_PUBLIC | ACC_STATIC | ACC_FINAL | ACC_SYNTHETIC,
+                            "sona$handlerObservationInstalled", "Z", null, 1));
+                }
                 return node;
             }
-            if (node.name.equals("net/minecraftforge/items/ItemStackHandler")) return node;
+            if ((node.access & ACC_INTERFACE) != 0) return node;
+            if (node.interfaces.contains(MARKED)) return node;
+            boolean covered = false;
             for (MethodNode method : node.methods) {
                 if ((method.access & (ACC_STATIC | ACC_ABSTRACT | ACC_NATIVE | ACC_BRIDGE)) != 0) continue;
                 String name = method.name;
                 String desc = method.desc;
+                boolean existing = node.name.equals("net/minecraftforge/items/ItemStackHandler");
+                boolean superForward = !existing && forwardsSuper(method);
                 if (name.equals("getStackInSlot") && desc.equals("(I)" + STACK)) {
-                    access(method, false, false, forwardsRead(method));
+                    if (!existing && !superForward) {
+                        if (forwardsRead(method)) {
+                            // Only this exact call site has proof of same-slot delegation.
+                            for (AbstractInsnNode instruction : method.instructions.toArray()) {
+                                if (!(instruction instanceof MethodInsnNode invoke)) continue;
+                                method.instructions.insertBefore(invoke, new VarInsnNode(ALOAD, 0));
+                                method.instructions.set(invoke, new MethodInsnNode(INVOKESTATIC, OBSERVATION,
+                                        "forwardedRead", "(L" + HANDLER + ";ILjava/lang/Object;)" + STACK, false));
+                            }
+                        } else access(method, false, false, false);
+                    }
                 } else if (name.equals("setStackInSlot") && desc.equals("(I" + STACK + ")V")) {
-                    access(method, true, false, false);
+                    if (!existing && !superForward) access(method, true, false, false);
                 } else if (name.equals("extractItem") && desc.equals("(IIZ)" + STACK)) {
-                    access(method, false, true, false);
+                    if (!existing && !superForward) access(method, false, true, false);
                 } else if (name.equals("insertItem") && desc.equals("(I" + STACK + "Z)" + STACK)) {
-                    if (node.name.equals("net/minecraftforge/items/wrapper/InvWrapper")
+                    if (existing || node.name.equals("net/minecraftforge/items/wrapper/InvWrapper")
                             || node.name.equals("net/minecraftforge/items/wrapper/SidedInvWrapper")
-                            || node.name.equals("net/p3pp3rf1y/sophisticatedcore/inventory/InventoryHandler")) continue;
-                    insert(method);
+                            || node.name.equals("net/p3pp3rf1y/sophisticatedcore/inventory/InventoryHandler")) {
+                        // Existing production observation already covers this signature.
+                    } else if (!superForward) insert(method);
                 } else continue;
+                covered = true;
+                node.fields.add(new FieldNode(ACC_PUBLIC | ACC_STATIC | ACC_FINAL | ACC_SYNTHETIC,
+                        (superForward ? "sona$super$" : "sona$covered$") + name, "Z", null, 1));
                 System.out.println("SONA TRANSFORMED " + node.name + "." + name + desc);
             }
+            if (covered) mark(node);
             return node;
         }
+    }
+
+    private static void mark(ClassNode node) {
+        node.interfaces.add(MARKED);
+        node.fields.add(new FieldNode(ACC_PRIVATE | ACC_VOLATILE | ACC_SYNTHETIC,
+                REGISTERED, "Z", null, null));
+        MethodNode get = new MethodNode(ACC_PUBLIC | ACC_SYNTHETIC, "sona$handlerRegistered", "()Z", null, null);
+        get.instructions.add(new VarInsnNode(ALOAD, 0));
+        get.instructions.add(new FieldInsnNode(GETFIELD, node.name, REGISTERED, "Z"));
+        get.instructions.add(new InsnNode(IRETURN));
+        get.maxLocals = 1;
+        get.maxStack = 1;
+        node.methods.add(get);
+        MethodNode set = new MethodNode(ACC_PUBLIC | ACC_SYNTHETIC, "sona$registerHandler", "()V", null, null);
+        set.instructions.add(new VarInsnNode(ALOAD, 0));
+        set.instructions.add(new InsnNode(ICONST_1));
+        set.instructions.add(new FieldInsnNode(PUTFIELD, node.name, REGISTERED, "Z"));
+        set.instructions.add(new InsnNode(RETURN));
+        set.maxLocals = 1;
+        set.maxStack = 2;
+        node.methods.add(set);
+    }
+
+    // A transparent override has no body to observe independently of its superclass.
+    private static boolean forwardsSuper(MethodNode method) {
+        List<AbstractInsnNode> ops = Arrays.stream(method.instructions.toArray())
+                .filter(insn -> insn.getOpcode() >= 0).toList();
+        Type[] args = Type.getArgumentTypes(method.desc);
+        if (!method.tryCatchBlocks.isEmpty() || ops.size() != args.length + 3) return false;
+        if (!(ops.get(0) instanceof VarInsnNode first) || first.getOpcode() != ALOAD || first.var != 0) return false;
+        int slot = 1;
+        for (int i = 0; i < args.length; i++) {
+            if (!(ops.get(i + 1) instanceof VarInsnNode load)
+                    || load.var != slot || load.getOpcode() != args[i].getOpcode(ILOAD)) return false;
+            slot += args[i].getSize();
+        }
+        return ops.get(args.length + 1) instanceof MethodInsnNode invoke
+                && invoke.getOpcode() == INVOKESPECIAL && invoke.name.equals(method.name)
+                && invoke.desc.equals(method.desc)
+                && ops.get(args.length + 2).getOpcode() == Type.getReturnType(method.desc).getOpcode(IRETURN);
     }
 
     // A verified identity forwarding read adds no new storage origin.
@@ -119,16 +187,18 @@ public final class HandlerIdentityTransformationProbe implements ITransformation
     }
     private static void receiver(InsnList out) {
         out.add(new VarInsnNode(ALOAD, 0));
+        out.add(new TypeInsnNode(CHECKCAST, HANDLER));
         out.add(new VarInsnNode(ILOAD, 1));
     }
     private static void enter(InsnList out, int gate) {
         out.add(new VarInsnNode(ALOAD, 0));
-        out.add(new MethodInsnNode(INVOKESTATIC, OBSERVATION, "enter", "(L" + HANDLER + ";)Z", false));
+        out.add(new VarInsnNode(ILOAD, 1));
+        out.add(new MethodInsnNode(INVOKESTATIC, OBSERVATION, "enter", "(Ljava/lang/Object;I)I", false));
         out.add(new VarInsnNode(ISTORE, gate));
     }
     private static void leave(InsnList out, int gate) {
         out.add(new VarInsnNode(ILOAD, gate));
-        out.add(new MethodInsnNode(INVOKESTATIC, OBSERVATION, "leave", "(Z)V", false));
+        out.add(new MethodInsnNode(INVOKESTATIC, OBSERVATION, "leave", "(I)V", false));
     }
     private static void access(MethodNode m, boolean write, boolean extraction, boolean forwardingRead) {
         int gate = m.maxLocals++;
@@ -201,6 +271,7 @@ public final class HandlerIdentityTransformationProbe implements ITransformation
         entry.add(new VarInsnNode(ILOAD, gate));
         entry.add(new JumpInsnNode(IFEQ, skipped));
         entry.add(new VarInsnNode(ALOAD, 0));
+        entry.add(new TypeInsnNode(CHECKCAST, HANDLER));
         entry.add(new VarInsnNode(ALOAD, 2));
         entry.add(new VarInsnNode(ILOAD, 3));
         entry.add(call("beginHandlerInsert", "(L" + HANDLER + ";" + STACK + "Z)" + SCOPE));
@@ -217,7 +288,7 @@ public final class HandlerIdentityTransformationProbe implements ITransformation
             out.add(new VarInsnNode(ILOAD, gate));
             out.add(new InsnNode(ICONST_0));
             out.add(new VarInsnNode(ISTORE, gate));
-            out.add(call("finishObservedHandlerInsert", "(" + SCOPE + STACK + "Ljava/lang/Throwable;Z)" + STACK));
+            out.add(call("finishObservedHandlerInsert", "(" + SCOPE + STACK + "Ljava/lang/Throwable;I)" + STACK));
             m.instructions.insertBefore(insn, out);
         }
         m.instructions.add(end);
@@ -227,7 +298,7 @@ public final class HandlerIdentityTransformationProbe implements ITransformation
         m.instructions.add(new InsnNode(ACONST_NULL));
         m.instructions.add(new VarInsnNode(ALOAD, local));
         m.instructions.add(new VarInsnNode(ILOAD, gate));
-        m.instructions.add(call("finishObservedHandlerInsert", "(" + SCOPE + STACK + "Ljava/lang/Throwable;Z)" + STACK));
+        m.instructions.add(call("finishObservedHandlerInsert", "(" + SCOPE + STACK + "Ljava/lang/Throwable;I)" + STACK));
         m.instructions.add(new InsnNode(POP));
         m.instructions.add(new VarInsnNode(ALOAD, local));
         m.instructions.add(new InsnNode(ATHROW));

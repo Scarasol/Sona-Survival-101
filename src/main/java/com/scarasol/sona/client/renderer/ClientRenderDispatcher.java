@@ -8,6 +8,6 @@ public final class ClientRenderDispatcher {
     }
 
     public static void handlePositionIndicator(PositionIndicatorPacket packet) {
-        PositionIndicatorManager.addIndicator(packet.x(), packet.y(), packet.z(), packet.renderRange(), packet.duration());
+        PositionIndicatorManager.addIndicator(packet);
     }
 }

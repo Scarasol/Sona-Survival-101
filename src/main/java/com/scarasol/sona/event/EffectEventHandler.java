@@ -131,7 +131,6 @@ public class EffectEventHandler {
         Minecraft minecraft = Minecraft.getInstance();
         Player player = minecraft.player;
         if (player != null) {
-            PositionIndicatorRenderer.renderGuiIndicators(event.getGuiGraphics(), minecraft.getFrameTime());
             if (player.hasEffect(SonaMobEffects.INFECTION.get()) || tick > 0) {
                 PoseStack poseStack = event.getGuiGraphics().pose();
                 Minecraft mc = Minecraft.getInstance();
@@ -162,11 +161,8 @@ public class EffectEventHandler {
 
     @OnlyIn(Dist.CLIENT)
     @SubscribeEvent
-    public static void onRenderExposureHints(RenderLevelStageEvent event) {
-        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_ENTITIES) {
-            return;
-        }
-        PositionIndicatorRenderer.renderWorldHalos(event.getPoseStack(), event.getPartialTick());
+    public static void onRenderExposureHints(RenderGuiEvent.Post event) {
+        PositionIndicatorRenderer.renderGuiIndicators(event.getGuiGraphics(), event.getPartialTick());
     }
 
     @SubscribeEvent

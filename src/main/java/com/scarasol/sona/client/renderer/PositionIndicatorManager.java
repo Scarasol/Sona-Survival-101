@@ -1,50 +1,27 @@
 package com.scarasol.sona.client.renderer;
 
+import com.scarasol.sona.network.PositionIndicatorPacket;
 import net.minecraft.client.Minecraft;
-import net.minecraft.world.phys.Vec3;
-
-import java.util.ArrayList;
-import java.util.Iterator;
-import java.util.List;
 
 public final class PositionIndicatorManager {
+    private static final double MIN_DISTANCE_SQR = 8 * 8;
+    static final BearingSignals SIGNALS = new BearingSignals();
 
-    private static final List<Indicator> INDICATORS = new ArrayList<>();
-    private static final double MIN_RENDER_DISTANCE_SQR = 576.0D;
+    private PositionIndicatorManager() {}
 
-    private PositionIndicatorManager() {
+    static void addIndicator(PositionIndicatorPacket packet) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null || mc.player == null || !mc.level.dimension().location().equals(packet.dimension())
+                || mc.player.getUUID().equals(packet.source()) || packet.tier() < 1 || packet.tier() > 3) return;
+        addIndicator(packet, mc.player.distanceToSqr(packet.x(), packet.y(), packet.z()), mc.level.getGameTime());
     }
 
-    public static void addIndicator(double x, double y, double z, double renderRange, int duration) {
-        Minecraft minecraft = Minecraft.getInstance();
-        if (minecraft.level == null || minecraft.player == null) {
-            return;
-        }
-        Vec3 pos = new Vec3(x, y, z);
-        INDICATORS.removeIf(indicator -> indicator.pos.closerThan(pos, 0.25D));
-        if (minecraft.player.distanceToSqr(pos) < MIN_RENDER_DISTANCE_SQR) {
-            return;
-        }
-
-        long expireAt = minecraft.level.getGameTime() + duration;
-        INDICATORS.add(new Indicator(pos, renderRange, expireAt));
+    static void addIndicator(PositionIndicatorPacket packet, double distanceSqr, long now) {
+        // Reject near reports before caching them; movement alone must not toggle a signal.
+        if (distanceSqr < MIN_DISTANCE_SQR) return;
+        SIGNALS.put(packet.source(), packet.x(), packet.y(), packet.z(), packet.renderRange(),
+                packet.tier(), now, packet.duration());
     }
 
-    public static List<Indicator> getActiveIndicators(long gameTime) {
-        Iterator<Indicator> iterator = INDICATORS.iterator();
-        while (iterator.hasNext()) {
-            Indicator indicator = iterator.next();
-            if (indicator.expireAt <= gameTime) {
-                iterator.remove();
-            }
-        }
-        return List.copyOf(INDICATORS);
-    }
-
-    public static void clear() {
-        INDICATORS.clear();
-    }
-
-    public record Indicator(Vec3 pos, double renderRange, long expireAt) {
-    }
+    public static void clear() { SIGNALS.clear(); }
 }

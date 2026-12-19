@@ -90,7 +90,7 @@ public abstract class ServerLevelMixin extends Level implements IServerLevelAcce
         }
         int index = SoundManager.getIndex(holder.get().getLocation().toString());
         if (index != -1) {
-            SoundManager.spawnSoundDecoy(this, entity.getX(), entity.getY(), entity.getZ(), SoundManager.getAmplifier(index));
+            SoundManager.spawnSoundDecoy(this, entity.getX(), entity.getY(), entity.getZ(), SoundManager.getAmplifier(index), entity.getUUID());
         }
     }
 

@@ -43,7 +43,12 @@ public final class RotReconciler {
     }
 
     public record Change(int location, State after, boolean explicitRot, Product product, int consumed,
-                         Ingredient ingredient) {
+                         Ingredient ingredient, boolean replacement) {
+        public Change(int location, State after, boolean explicitRot, Product product, int consumed,
+                      Ingredient ingredient) {
+            this(location, after, explicitRot, product, consumed, ingredient, false);
+        }
+
         public Change(int location, State after, boolean explicitRot) {
             this(location, after, explicitRot, null, 0, null);
         }
@@ -138,7 +143,7 @@ public final class RotReconciler {
         for (Change change : changes) {
             State old = raw.get(change.location()), next = change.after();
             if (old != null && next != null && old.key().equals(next.key()) && old.count() == next.count()
-                    && changing.contains(next.key())
+                    && changing.contains(next.key()) && !change.replacement()
                     && (change.explicitRot() || old.rot() != next.rot() || old.time() != next.time())) {
                 pending.computeIfAbsent(next.key(), key -> new Segment(key, logical))
                         .explicitLocations.add(change.location());
@@ -180,7 +185,8 @@ public final class RotReconciler {
             Segment segment = pending.computeIfAbsent(key, k -> new Segment(k, logical));
             segment.observe(location, matching(old, key), matching(next, key));
             // An unresolved processing slot must not lend its recipe input to another transfer.
-            if (change.explicitRot() || rewrittenWhileShrinking || change.product() != null || change.consumed() > 0) {
+            if (change.explicitRot() || change.replacement() || rewrittenWhileShrinking
+                    || change.product() != null || change.consumed() > 0) {
                 segment.explicitLocations.add(location);
             }
         }
@@ -192,11 +198,12 @@ public final class RotReconciler {
                                              Map<Object, Kind> kinds, Map<Ingredient, State> ingredients) {
         Product product = change.product();
         int consumed = change.consumed();
-        if ((product == null && consumed == 0) || change.explicitRot()
+        if ((!change.replacement() && product == null && consumed == 0) || change.explicitRot()
                 || (old != null && next != null && !old.key().equals(next.key()))) return false;
         int previous = old == null ? 0 : old.count();
         int current = next == null ? 0 : next.count();
-        if (product != null ? next == null || current - previous != product.count()
+        if (change.replacement() ? old == null || next == null || product != null || consumed != 0
+                : product != null ? next == null || current - previous != product.count()
                 : consumed <= 0 || previous - current != consumed) return false;
 
         int location = change.location();
@@ -211,7 +218,10 @@ public final class RotReconciler {
                 : retained == null || retained.count() != previous || !retained.key().equals(key)) return false;
 
         State resolved;
-        if (product == null) {
+        if (change.replacement()) {
+            resolved = next;
+            kinds.putIfAbsent(key, Kind.TRANSFORMED);
+        } else if (product == null) {
             Ingredient ingredient = change.ingredient();
             if (ingredient != null && ingredient.location() == location && matches(ingredient, retained)) {
                 ingredients.put(ingredient, retained);
@@ -328,7 +338,7 @@ public final class RotReconciler {
         kinds.merge(segment.key, kind, RotReconciler::combine);
     }
 
-    private static Kind combine(Kind first, Kind second) {
+    static Kind combine(Kind first, Kind second) {
         if (first == Kind.DEGRADED || second == Kind.DEGRADED) return Kind.DEGRADED;
         if (first == Kind.UNKNOWN_SOURCE || second == Kind.UNKNOWN_SOURCE) return Kind.UNKNOWN_SOURCE;
         if (first == Kind.POOLED || second == Kind.POOLED) return Kind.POOLED;
@@ -344,7 +354,7 @@ public final class RotReconciler {
         else states.put(location, state);
     }
 
-    private static long earlier(long first, long second) {
+    static long earlier(long first, long second) {
         return first <= 0 ? Math.max(0, second) : second <= 0 ? first : Math.min(first, second);
     }
 

@@ -26,6 +26,7 @@
     "ItemEntityMixin",
     "ItemStackHandlerMixin",
     "ItemStackMixin",
+    "LazyOptionalMixin",
     "LevelChunkMixin",
     "LevelChunkSectionMixin",
     "LivingEntityMixin",

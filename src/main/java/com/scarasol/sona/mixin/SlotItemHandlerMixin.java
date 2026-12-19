@@ -1,5 +1,7 @@
 package com.scarasol.sona.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.scarasol.sona.manager.RotTransactions;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
@@ -12,6 +14,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(value = SlotItemHandler.class, remap = false)
 public abstract class SlotItemHandlerMixin {
+    @WrapMethod(method = "getMaxStackSize(Lnet/minecraft/world/item/ItemStack;)I", remap = true)
+    private int sona$probeCapacity(ItemStack stack, Operation<Integer> original) {
+        return RotTransactions.probeCapacity((SlotItemHandler) (Object) this, () -> original.call(stack));
+    }
+
     @Inject(method = "set", at = @At("RETURN"), remap = true)
     private void sona$set(ItemStack stack, CallbackInfo ci) {
         RotTransactions.recordSlotChange((Slot) (Object) this);

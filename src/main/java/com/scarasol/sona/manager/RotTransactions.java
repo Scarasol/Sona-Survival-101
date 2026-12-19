@@ -33,11 +33,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
 public final class RotTransactions {
     private static final int MAX_CHANGES = 8192;
     private static final int MAX_LINEAGE_DEPTH = 64;
+    private static final boolean SHADOW = Boolean.getBoolean("sona.rot.shadow");
+    private static final org.slf4j.Logger LOGGER = com.mojang.logging.LogUtils.getLogger();
     private static final ThreadLocal<Window> CURRENT = new ThreadLocal<>();
     private static final ThreadLocal<Automation> AUTOMATION = new ThreadLocal<>();
     private static final ThreadLocal<ReadProbe> READING = new ThreadLocal<>();
@@ -161,6 +164,114 @@ public final class RotTransactions {
         return insert(window, targets, input, action);
     }
 
+    // Method-body entry/exit; the original handler remains the receiver.
+    public static final class HandlerInsert {
+        private final Window window;
+        private final boolean root;
+        private final List<Integer> targets;
+        private final ItemStack input, source;
+        private final Map<Integer, ItemStack> opening = new HashMap<>();
+        private final InsertFrame frame;
+        private final Set<Integer> origin;
+        private boolean closed;
+
+        private HandlerInsert(Window window, boolean root, List<Integer> targets, ItemStack input) {
+            this.window = window;
+            this.root = root;
+            this.input = input;
+            this.targets = targets;
+            source = window.snapshot(input);
+            if (targets.contains(-1)) window.uncertainItems.add(source.getItem());
+            window.sampleAll(targets);
+            for (int id : targets) {
+                ItemStack initial = window.last.get(id);
+                if (initial != null && RotManager.sameGroup(initial, source)) opening.put(id, initial);
+            }
+            Set<Integer> activeOrigin = window.activeOrigin(input);
+            origin = activeOrigin.isEmpty() ? window.origin(input) : activeOrigin;
+            frame = new InsertFrame(window.insertFrame, window.journal.size());
+            window.insertFrame = frame;
+        }
+    }
+
+    public static HandlerInsert beginHandlerInsert(IItemHandler handler, ItemStack input, boolean simulate) {
+        if (simulate || input.isEmpty() || !enabled() || !serverOperation(null) || finishing()
+                || !RotManager.isRotTracked(input)) return null;
+        Window window = automationWindow(true);
+        boolean root = window == null;
+        if (root) {
+            window = new Window(null);
+            CURRENT.set(window);
+        }
+        try {
+            return new HandlerInsert(window, root, window.addHandlerSlots(handler), input);
+        } catch (Throwable failure) {
+            if (root) {
+                try { finish(window, failure); }
+                finally { CURRENT.remove(); }
+            }
+            throw failure;
+        }
+    }
+
+    public static ItemStack endHandlerInsert(HandlerInsert scope, ItemStack remainder, Throwable failure) {
+        if (scope == null || scope.closed) return remainder;
+        scope.closed = true;
+        Window window = scope.window;
+        try {
+            if (failure == null) {
+                window.sampleAll(scope.targets);
+                int accepted = Math.max(0, scope.source.getCount() - remainder.getCount());
+                int covered = 0;
+                for (Evidence child : scope.frame.children) {
+                    if (sameSource(scope.source, child.stack) && window.sameTargets(scope.targets, child.targets)) {
+                        covered += child.stack.getCount();
+                    }
+                }
+                int stored = 0;
+                List<Integer> grown = new ArrayList<>();
+                for (int id : scope.targets) {
+                    ItemStack current = window.last.get(id);
+                    if (current != null && RotManager.sameGroup(current, scope.source)) {
+                        int growth = current.getCount() - scope.opening.getOrDefault(id, ItemStack.EMPTY).getCount();
+                        if (growth > 0) {
+                            stored += growth;
+                            grown.add(id);
+                        }
+                    }
+                }
+                if (accepted > stored && scope.origin.isEmpty() && scope.frame.children.isEmpty()
+                        && window.inventoryTransferDepth == 0 && window.recordReplacement(scope, accepted)) {
+                    return remainder;
+                }
+                int incoming = Math.min(accepted - covered, stored);
+                if (incoming > 0 && window.inventoryTransferDepth == 0) {
+                    window.source(window.portion(scope.source, incoming), grown, scope.frame.event, scope.origin, scope.input);
+                }
+            }
+            return remainder;
+        } catch (Throwable error) {
+            failure = error;
+            throw error;
+        } finally {
+            window.insertFrame = scope.frame.parent;
+            if (scope.frame.parent != null) scope.frame.parent.children.addAll(scope.frame.children);
+            if (scope.root) {
+                try { finish(window, failure); }
+                finally { CURRENT.remove(); }
+            }
+        }
+    }
+
+    public static ItemStack finishObservedHandlerInsert(HandlerInsert scope, ItemStack remainder, Throwable failure,
+                                                        int entered) {
+        try {
+            return endHandlerInsert(scope, remainder, failure);
+        } finally {
+            RotHandlerObservation.leave(entered);
+        }
+    }
+
     public static ItemStack runContainerInsert(Container container, ItemStack input, Level level,
                                                Supplier<ItemStack> action) {
         return runContainerInsert(container, -1, input, level, action);
@@ -222,52 +333,13 @@ public final class RotTransactions {
 
     private static ItemStack insert(Window window, List<Integer> targets,
                                     ItemStack input, Supplier<ItemStack> action) {
-        ItemStack source = window.snapshot(input);
-        if (targets.contains(-1)) window.uncertainItems.add(source.getItem());
-        Supplier<ItemStack> captured = () -> {
-            window.sampleAll(targets);
-            Map<Integer, Integer> quantities = new HashMap<>();
-            for (int id : targets) {
-                ItemStack initial = window.last.get(id);
-                quantities.put(id, initial != null && RotManager.sameGroup(initial, source) ? initial.getCount() : 0);
-            }
-            InsertFrame frame = new InsertFrame(window.insertFrame, window.journal.size());
-            Set<Integer> origin = window.activeOrigin(input);
-            if (origin.isEmpty()) origin = window.origin(input);
-            window.insertFrame = frame;
-            try {
-                ItemStack remainder = action.get();
-                window.sampleAll(targets);
-                int accepted = Math.max(0, source.getCount() - remainder.getCount());
-                int covered = 0;
-                for (Evidence child : frame.children) {
-                    if (sameSource(source, child.stack) && window.sameTargets(targets, child.targets)) {
-                        covered += child.stack.getCount();
-                    }
-                }
-                int stored = 0;
-                List<Integer> grown = new ArrayList<>();
-                for (int id : targets) {
-                    ItemStack current = window.last.get(id);
-                    if (current != null && RotManager.sameGroup(current, source)) {
-                        int growth = current.getCount() - quantities.get(id);
-                        if (growth > 0) {
-                            stored += growth;
-                            grown.add(id);
-                        }
-                    }
-                }
-                int incoming = Math.min(accepted - covered, stored);
-                if (incoming > 0 && window.inventoryTransferDepth == 0) {
-                    window.source(window.portion(source, incoming), grown, frame.event, origin, input);
-                }
-                return remainder;
-            } finally {
-                window.insertFrame = frame.parent;
-                if (frame.parent != null) frame.parent.children.addAll(frame.children);
-            }
-        };
-        return captured.get();
+        HandlerInsert scope = new HandlerInsert(window, false, targets, input);
+        try {
+            return endHandlerInsert(scope, action.get(), null);
+        } catch (Throwable failure) {
+            endHandlerInsert(scope, null, failure);
+            throw failure;
+        }
     }
 
     private static <T> T run(Window window, Supplier<T> action) {
@@ -302,7 +374,11 @@ public final class RotTransactions {
     private static Window automationWindow(boolean captureRoots) {
         Window window = CURRENT.get();
         if (window != null && (window.finishing || window.sampling != 0)) return window;
-        Automation automation = AUTOMATION.get();
+        return automationWindow(captureRoots, window, AUTOMATION.get());
+    }
+
+    private static Window automationWindow(boolean captureRoots, Window window, Automation automation) {
+        if (window != null && (window.finishing || window.sampling != 0)) return window;
         if (automation != null) {
             if (window == null) {
                 window = new Window(automation.level);
@@ -321,6 +397,26 @@ public final class RotTransactions {
         Set<Integer> observed = new HashSet<>(window.carried);
         if (location != null) observed.add(location);
         window.sampleAll(observed);
+    }
+
+    public static int probeCapacity(SlotItemHandler slot, IntSupplier query) {
+        Window window = CURRENT.get();
+        if (window == null && AUTOMATION.get() == null || READING.get() != null
+                || window != null && (window.finishing || window.sampling != 0)
+                || !(slot.getItemHandler() instanceof IItemHandlerModifiable handler)) return query.getAsInt();
+        window = automationWindow(true);
+        if (window == null) return query.getAsInt();
+        int id = window.addHandler(handler, slot.getContainerSlot());
+        if (id < 0) return query.getAsInt();
+        window.sample(id);
+        ItemStack old = window.last.get(id);
+        if (old == null || old.isEmpty()) return query.getAsInt();
+        int first = window.journal.size();
+        boolean affected = window.affected.contains(id);
+        int result = query.getAsInt();
+        window.sample(id);
+        if (RotManager.sameFullStack(old, window.last.get(id))) window.discardProbe(id, first, affected);
+        return result;
     }
 
     public static void recordRemoved(Slot slot, ItemStack removed) {
@@ -495,15 +591,32 @@ public final class RotTransactions {
         if (READING.get() != null) return;
         Automation pending = AUTOMATION.get();
         if (pending != null && !pending.rootsCaptured) return;
-        Window window = automationWindow(false);
+        Window window = automationWindow(false, CURRENT.get(), pending);
         if (window != null && !window.finishing
                 && window.sampling == 0) window.addHandler(handler, slot);
     }
 
     public static void beforeHandlerChange(IItemHandler handler, int slot) {
         if (READING.get() != null) return;
-        automationWindow(true);
-        beforeHandlerAccess(handler, slot);
+        Automation pending = AUTOMATION.get();
+        Window window = automationWindow(true, CURRENT.get(), pending);
+        if (pending != null && !pending.rootsCaptured) return;
+        if (window != null && !window.finishing && window.sampling == 0) window.addHandler(handler, slot);
+    }
+
+    public static boolean handlerObservationActive() {
+        return CURRENT.get() != null || AUTOMATION.get() != null || READING.get() != null;
+    }
+    public static void beforeObservedExtraction(IItemHandler handler, int slot, boolean simulate) {
+        if (simulate) beforeHandlerAccess(handler, slot);
+        else beforeHandlerChange(handler, slot);
+    }
+
+    public static void afterObservedExtraction(IItemHandler handler, int slot, ItemStack result, boolean simulate) {
+        if (!simulate) {
+            recordExtraction(handler, slot, result);
+            recordHandlerChange(handler, slot);
+        }
     }
 
     public static void recordHandlerRead(IItemHandler handler, int slot, ItemStack stack) {
@@ -728,16 +841,16 @@ public final class RotTransactions {
             try {
                 ItemStack returned = inventory instanceof IItemHandler handler ? handler.getStackInSlot(slot)
                         : ((Container) inventory).getItem(slot);
-                ReadOrigin origin = probe.origins.get(returned);
+                ReadOrigin origin = probe.origin(returned);
                 Window window = CURRENT.get();
-                Location logical = new Location(inventory, slot);
-                if (origin != null && probe.valid && !returned.isEmpty() && probe.locations.size() == 1
+                Location logical = storage;
+                if (origin != null && probe.valid && !returned.isEmpty() && probe.locationCount() == 1
                         && RotManager.sameFullStack(origin.snapshot, returned)) {
                     Location previous = window.confirmedReads.putIfAbsent(logical, origin.location);
                     if (previous != null && !previous.equals(origin.location)) window.degraded = true;
                     return origin.location;
                 }
-                if (probe.valid && returned.isEmpty() && !probe.sawNonempty && probe.locations.size() == 1) {
+                if (probe.valid && returned.isEmpty() && !probe.sawNonempty && probe.locationCount() == 1) {
                     Location candidate = probe.locations.iterator().next();
                     if (candidate.owner instanceof NonNullList<?>) {
                         window.confirmedReads.put(logical, candidate);
@@ -750,33 +863,47 @@ public final class RotTransactions {
                 READING.remove();
             }
         }
-        return new Location(inventory, slot);
+        return storage;
     }
 
     private record ReadOrigin(Location location, ItemStack snapshot) {
     }
 
     private static final class ReadProbe {
-        final IdentityHashMap<ItemStack, ReadOrigin> origins = new IdentityHashMap<>();
-        final Set<Location> locations = new HashSet<>();
+        // A probe concerns one requested slot; ambiguous probes still grow to the
+        // same existing limits, but empty probes need no identity table.
+        IdentityHashMap<ItemStack, ReadOrigin> origins;
+        Set<Location> locations;
+        boolean hasListLocation;
         boolean copying;
         boolean valid = true;
         boolean sawNonempty;
 
+        ReadOrigin origin(ItemStack stack) {
+            return origins == null ? null : origins.get(stack);
+        }
+
+        int locationCount() {
+            return locations == null ? 0 : locations.size();
+        }
+
         void observe(Location location, ItemStack stack) {
             if (!valid) return;
-            if (!(location.owner instanceof NonNullList<?>)
-                    && ((!stack.isEmpty() && origins.containsKey(stack))
-                    || (stack.isEmpty() && locations.stream().anyMatch(l -> l.owner instanceof NonNullList<?>)))) return;
-            if (origins.size() >= MAX_CHANGES || locations.size() >= MAX_CHANGES) {
+            boolean listLocation = location.owner instanceof NonNullList<?>;
+            if (!listLocation && ((!stack.isEmpty() && origin(stack) != null)
+                    || (stack.isEmpty() && hasListLocation))) return;
+            if ((origins != null && origins.size() >= MAX_CHANGES) || locationCount() >= MAX_CHANGES) {
                 valid = false;
                 return;
             }
+            if (locations == null) locations = new HashSet<>(4);
             locations.add(location);
+            if (listLocation) hasListLocation = true;
             if (stack.isEmpty()) return;
             sawNonempty = true;
             copying = true;
             try {
+                if (origins == null) origins = new IdentityHashMap<>(4);
                 origins.put(stack, new ReadOrigin(location, stack.copy()));
             } finally {
                 copying = false;
@@ -784,7 +911,7 @@ public final class RotTransactions {
         }
 
         void copy(ItemStack original, ItemStack copy) {
-            if (!valid || copying || copy.isEmpty()) return;
+            if (!valid || copying || copy.isEmpty() || origins == null) return;
             if (origins.size() >= MAX_CHANGES) {
                 valid = false;
                 return;
@@ -906,9 +1033,9 @@ public final class RotTransactions {
         private final IdentityHashMap<ItemStack, ItemStack> parents;
         private final Set<ItemStack> composed;
         private final Set<Integer> evidenceTargets;
-        private final IdentityHashMap<SourceDelta, Integer> spent = new IdentityHashMap<>();
-        private final IdentityHashMap<SourceDelta, Integer> reserved = new IdentityHashMap<>();
-        private final IdentityHashMap<SourceDelta, Integer> growthReserved = new IdentityHashMap<>();
+        private final IdentityHashMap<SourceDelta, Integer> spent = new IdentityHashMap<>(4);
+        private final IdentityHashMap<SourceDelta, Integer> reserved = new IdentityHashMap<>(4);
+        private final IdentityHashMap<SourceDelta, Integer> growthReserved = new IdentityHashMap<>(4);
 
         SourceLedger(List<SourceDelta> debits, List<SourceDelta> growths,
                      IdentityHashMap<ItemStack, ItemStack> parents, Set<ItemStack> composed,
@@ -1095,23 +1222,24 @@ public final class RotTransactions {
         final Map<Location, Location> emptyCandidates = new HashMap<>();
         final Map<Location, Location> confirmedReads = new HashMap<>();
         final IdentityHashMap<Slot, Integer> slotLocations = new IdentityHashMap<>();
-        final IdentityHashMap<ItemEntity, Boolean> outputs = new IdentityHashMap<>();
-        final IdentityHashMap<Container, List<Integer>> containers = new IdentityHashMap<>();
-        final IdentityHashMap<IItemHandler, List<Integer>> handlers = new IdentityHashMap<>();
-        final Set<AbstractContainerMenu> menus = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        // These membership tables are per window, not per inventory slot.
+        final IdentityHashMap<ItemEntity, Boolean> outputs = new IdentityHashMap<>(4);
+        final IdentityHashMap<Container, List<Integer>> containers = new IdentityHashMap<>(4);
+        final IdentityHashMap<IItemHandler, List<Integer>> handlers = new IdentityHashMap<>(4);
+        final Set<AbstractContainerMenu> menus = java.util.Collections.newSetFromMap(new IdentityHashMap<>(4));
         final IdentityHashMap<ItemStack, Set<Integer>> owners = new IdentityHashMap<>();
         final IdentityHashMap<ItemStack, Set<Integer>> copies = new IdentityHashMap<>();
         final IdentityHashMap<ItemStack, ItemStack> parents = new IdentityHashMap<>();
-        final Set<ItemStack> composed = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        final Set<ItemStack> composed = java.util.Collections.newSetFromMap(new IdentityHashMap<>(4));
         final List<CopyDebit> copyDebits = new ArrayList<>();
         final Set<ItemStack> born = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
         final Set<ItemStack> constructed = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
-        final Set<BlockEntity> blocks = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        final Set<BlockEntity> blocks = java.util.Collections.newSetFromMap(new IdentityHashMap<>(4));
         final Map<Integer, ItemStack> live = new HashMap<>();
         final Set<Integer> uiLocations = new HashSet<>();
         final Set<Integer> proven = new HashSet<>();
         final Set<Integer> borrowedViews = new HashSet<>();
-        final Set<ItemStack> explicit = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        final Set<ItemStack> explicit = java.util.Collections.newSetFromMap(new IdentityHashMap<>(4));
         final List<ItemStack> groups = new ArrayList<>();
         final Map<Integer, RotReconciler.State> before = new LinkedHashMap<>();
         final Map<Integer, ItemStack> initial = new HashMap<>();
@@ -1119,13 +1247,14 @@ public final class RotTransactions {
         final Map<Integer, Item> previousItems = new HashMap<>();
         final Map<Integer, Detached> detached = new HashMap<>();
         final List<RotReconciler.Observation> journal = new ArrayList<>();
-        final IdentityHashMap<RotReconciler.Change, ItemStack> debitOwners = new IdentityHashMap<>();
+        final Set<RotReconciler.Change> replacements = java.util.Collections.newSetFromMap(new IdentityHashMap<>(2));
+        final IdentityHashMap<RotReconciler.Change, ItemStack> debitOwners = new IdentityHashMap<>(4);
         int changeCount;
         final List<Evidence> sources = new ArrayList<>();
         final List<Production> production = new ArrayList<>();
         final Map<GrowthPosition, RotReconciler.Product> boundGrowth = new HashMap<>();
-        final IdentityHashMap<RotReconciler.Change, Consumption> consumedIngredients = new IdentityHashMap<>();
-        final Set<ItemStack> storedBirths = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        final IdentityHashMap<RotReconciler.Change, Consumption> consumedIngredients = new IdentityHashMap<>(4);
+        final Set<ItemStack> storedBirths = java.util.Collections.newSetFromMap(new IdentityHashMap<>(4));
         final Set<Integer> affected = new HashSet<>();
         final Set<Integer> explicitLocations = new HashSet<>();
         final Set<Item> uncertainItems = new HashSet<>();
@@ -1157,6 +1286,25 @@ public final class RotTransactions {
             } else uncertainItems.add(stack.getItem());
         }
 
+        boolean recordReplacement(HandlerInsert scope, int accepted) {
+            // An external insert overwrote one occupied slot with the exact accepted stack.
+            // The displaced items are not available to fund unrelated growth in this window.
+            if (journal.size() != scope.frame.event + 1) return false;
+            var batch = journal.get(scope.frame.event).changes();
+            if (batch.size() != 1) return false;
+            var change = batch.get(0);
+            int id = change.location();
+            ItemStack old = scope.opening.get(id);
+            if (old == null || sameSource(old, scope.source) || change.explicitRot() || change.after() == null
+                    || change.after().count() != accepted || consumedIngredients.containsKey(change)
+                    || boundGrowth.containsKey(new GrowthPosition(scope.frame.event, id, change.after().key()))) return false;
+            ItemStack input = portion(scope.source, accepted);
+            if (!RotManager.sameFullStack(last.get(id), input)) return false;
+            replacements.add(change);
+            scope.frame.children.add(new Evidence(input, List.of(id), scope.frame.event, scope.origin, scope.input));
+            return true;
+        }
+
         void source(ItemStack stack, List<Integer> targets, int event, Set<Integer> origin, ItemStack input) {
             if (!RotManager.isRotTracked(stack)) return;
             if (sources.size() >= MAX_CHANGES) {
@@ -1182,7 +1330,7 @@ public final class RotTransactions {
 
         Set<Integer> origin(ItemStack stack) {
             Set<Integer> result = new HashSet<>();
-            Set<ItemStack> visited = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+            Set<ItemStack> visited = java.util.Collections.newSetFromMap(new IdentityHashMap<>(4));
             for (ItemStack current = stack; current != null && visited.size() < MAX_LINEAGE_DEPTH
                     && visited.add(current); current = parents.get(current)) {
                 Set<Integer> owned = owners.get(current);
@@ -1462,6 +1610,42 @@ public final class RotTransactions {
             if (change != null) append(List.of(change));
         }
 
+        // SlotItemHandler tests capacity by actually removing and restoring the stack.
+        // Keep unrelated callbacks and event indices, including when the getter returns copies.
+        void discardProbe(int id, int first, boolean wasAffected) {
+            int changes = 0;
+            for (int i = first; i < journal.size(); i++) {
+                for (var change : journal.get(i).changes()) {
+                    if (change.location() != id) continue;
+                    if (change.explicitRot() || consumedIngredients.containsKey(change)
+                            || ++changes > 2 || (changes == 1) != (change.after() == null)) return;
+                }
+            }
+            if (changes != 2) return;
+            for (Evidence source : sources) {
+                if (source.event >= first && (source.origin.contains(id) || source.targets.contains(id))) return;
+            }
+            for (GrowthPosition growth : boundGrowth.keySet()) {
+                if (growth.event >= first && growth.location == id) return;
+            }
+            for (int i = first; i < journal.size(); i++) {
+                var batch = journal.get(i).changes();
+                var kept = new ArrayList<RotReconciler.Change>();
+                for (var change : batch) {
+                    if (change.location() == id) debitOwners.remove(change);
+                    else kept.add(change);
+                }
+                if (kept.size() != batch.size()) journal.set(i, new RotReconciler.Observation(kept));
+            }
+            production.removeIf(p -> {
+                if (p.location != id || p.event < first) return false;
+                storedBirths.remove(p.stack);
+                return true;
+            });
+            changeCount -= changes;
+            if (!wasAffected) affected.remove(id);
+        }
+
         void sampleAll(Iterable<Integer> locations) {
             List<RotReconciler.Change> changes = new ArrayList<>();
             for (int id : locations) {
@@ -1552,7 +1736,8 @@ public final class RotTransactions {
             if (affected.isEmpty()) return;
             Map<Integer, RotReconciler.State> after = new LinkedHashMap<>();
             Map<Integer, ItemStack> frozen = new HashMap<>();
-            Map<Integer, Integer> aliases = aliases();
+            Location[] locations = new Location[targets.size()];
+            Map<Integer, Integer> aliases = aliases(locations);
             Set<Integer> excluded = new HashSet<>(borrowedViews);
             excluded.removeAll(proven);
             for (int id = 0; id < targets.size(); id++) {
@@ -1607,6 +1792,7 @@ public final class RotTransactions {
                             : new SourceLedger(List.of(), List.of(), parents, composed, Set.of());
             List<Evidence> orderedSources = sources.stream()
                     .sorted(java.util.Comparator.comparingInt(Evidence::event)).toList();
+            List<RotFlowLedger.Move> moves = new ArrayList<>();
             for (Evidence evidence : orderedSources) {
                 if (evidence.origin.isEmpty() && !completeLineage(evidence.input)) continue;
                 Target unknown = new Target(new Location(evidence.stack, 0), () -> evidence.stack, null, null, null);
@@ -1616,6 +1802,9 @@ public final class RotTransactions {
                 origins.addAll(evidence.origin);
                 origins.removeAll(excluded);
                 int count = source.count();
+                int destination = evidence.targets.size() == 1 ? evidence.targets.get(0) : -1;
+                if (excluded.contains(destination)) destination = -1;
+                if (destination >= 0) destination = aliases.getOrDefault(destination, destination);
                 if (evidence.targets.isEmpty()) {
                     // Untargeted extraction/give evidence does not claim an accepted insert's debit.
                     if (hasObservedOrigin(origins, source, evidence.event, aliases)) continue;
@@ -1632,9 +1821,16 @@ public final class RotTransactions {
                         uncertainItems.add(evidence.stack.getItem());
                         continue;
                     }
+                    if (destination >= 0 && canonical.size() == 1 && covered == count
+                            && !debits.isComposedDescendant(evidence.input)) {
+                        moves.add(new RotFlowLedger.Move(canonical.iterator().next(), destination, covered));
+                    }
                     count -= covered;
                 }
                 if (count <= 0) continue;
+                if (destination >= 0 && origins.isEmpty() && count == source.count()) {
+                    moves.add(new RotFlowLedger.Move(nextSource, destination, count));
+                }
                 before.put(nextSource, source.withCount(count));
                 events.computeIfAbsent(evidence.event, ignored -> new ArrayList<>())
                         .add(new RotReconciler.Change(nextSource--, null));
@@ -1655,19 +1851,37 @@ public final class RotTransactions {
                         Consumption debit = consumedIngredients.get(change);
                         batch.add(new RotReconciler.Change(aliases.getOrDefault(change.location(), change.location()),
                                 change.after(), change.explicitRot(), product, debit == null ? 0 : debit.count,
-                                debit == null ? null : canonicalIngredient(debit.ingredient, aliases, ingredientAliases)));
+                                debit == null ? null : canonicalIngredient(debit.ingredient, aliases, ingredientAliases),
+                                replacements.contains(change)));
                     }
                 }
                 if (!batch.isEmpty()) ordered.add(new RotReconciler.Observation(batch));
             }
-            RotReconciler.Result result = RotReconciler.resolveObservations(before,
-                    degraded ? List.of() : ordered, after, degraded);
-            if (degraded) return;
+            if (degraded) {
+                LOGGER.debug("Skipping rot commit: inventory mapping changed during operation");
+                return;
+            }
+            RotReconciler.Result result = RotFlowLedger.resolve(before, ordered, after, moves);
+            if (SHADOW && !moves.isEmpty()) {
+                var legacy = RotReconciler.resolveObservations(before, ordered, after, false);
+                if (!legacy.states().equals(result.states())) {
+                    LOGGER.info("Rot shadow difference: moves={}, old={}, new={}", moves, legacy.states(), result.states());
+                }
+                result = legacy;
+            }
             for (Map.Entry<Integer, RotReconciler.State> update : result.states().entrySet()) {
                 int id = update.getKey();
                 if (id < 0 || !affected.contains(id)) continue;
                 Target target = targets.get(id);
-                if (target.write == null && target.block == null) continue;
+                if (target.write == null && target.block == null) {
+                    LOGGER.debug("Skipping read-only rot location {}", id);
+                    continue;
+                }
+                // A previously empty view can bind to its storage on first insertion.
+                if (!target.locate.get().equals(locations[id])) {
+                    LOGGER.debug("Skipping remapped rot location {}", id);
+                    continue;
+                }
                 ItemStack current = target.read.get();
                 RotReconciler.State expected = after.get(id);
                 if (expected == null || (Integer) expected.key() < 0 || uncertainItems.contains(current.getItem())
@@ -1712,6 +1926,7 @@ public final class RotTransactions {
                     int location = aliases.getOrDefault(change.location(), change.location());
                     RotReconciler.State next = change.after();
                     RotReconciler.State old = next == null ? states.remove(location) : states.put(location, next);
+                    if (replacements.contains(change)) continue;
                     ItemStack owner = debitOwners.get(change);
                     if (old != null) {
                         int retained = next != null && old.key().equals(next.key()) ? next.count() : 0;
@@ -1779,12 +1994,13 @@ public final class RotTransactions {
             return true;
         }
 
-        Map<Integer, Integer> aliases() {
+        Map<Integer, Integer> aliases(Location[] locations) {
             Map<Integer, Integer> result = new HashMap<>();
             Map<Location, Integer> canonical = new HashMap<>();
             for (int id = 0; id < targets.size(); id++) {
                 Target target = targets.get(id);
                 Location key = currentLocation(target);
+                locations[id] = key;
                 Integer previous = canonical.putIfAbsent(key, id);
                 if (previous == null) continue;
                 if (java.util.Objects.equals(before.get(previous), before.get(id))

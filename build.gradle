@@ -122,15 +122,11 @@ configurations {
     gametestImplementation.extendsFrom implementation
     gametestRuntimeOnly.extendsFrom runtimeOnly
 }
-// These renderers cannot load on the dedicated GameTest server.
-if (gradle.startParameter.taskNames.any { it.tokenize(':').last() == 'runGameTestServer' }) {
-    configurations.runtimeClasspath {
-        exclude group: 'curse.maven', module: 'oculus-581495'
-        exclude group: 'curse.maven', module: 'embeddium-908741'
-    }
-    configurations.gametestRuntimeClasspath {
-        exclude group: 'curse.maven', module: 'oculus-581495'
-        exclude group: 'curse.maven', module: 'embeddium-908741'
+// ForgeGradle combines both source sets when starting the dedicated GameTest server.
+if (gradle.startParameter.taskNames.any { it.tokenize(':').last() in ['runGameTestServer', 'runServer'] }) {
+    [configurations.runtimeClasspath, configurations.gametestRuntimeClasspath].each {
+        it.exclude group: 'curse.maven', module: 'oculus-581495'
+        it.exclude group: 'curse.maven', module: 'embeddium-908741'
     }
 }
 minecraft.runs.gameTestServer {
@@ -158,6 +154,8 @@ repositories {
     }
 }
 
+evaluationDependsOn(':sona-observer')
+def observerJar = project(':sona-observer').tasks.named('jar')
 dependencies {
     // Specify the version of Minecraft to use.
     // Any artifact can be supplied so long as it has a "userdev" classifier artifact and is a compatible patcher artifact.
@@ -165,6 +163,10 @@ dependencies {
     // If the group id is "net.minecraft" and the artifact id is one of ["client", "server", "joined"],
     // then special handling is done to allow a setup of a vanilla dependency without the use of an external repository.
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
+    runtimeOnly files(observerJar)
+    jarJar(project(':sona-observer')) {
+        jarJar.ranged(it, "[${mod_version}]")
+    }
     annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
     implementation fg.deobf("curse.maven:travelers-backpack-321117:7573110")
     implementation fg.deobf("curse.maven:timeless-and-classics-zero-1028108:9454481-sources-9454610")
@@ -243,6 +245,7 @@ tasks.named('processResources', ProcessResources).configure {
 
 // Example for how to get properties into the manifest for reading at runtime.
 tasks.named('jar', Jar).configure {
+    destinationDirectory = layout.buildDirectory.dir('intermediates/sona')
     manifest {
         attributes([
                 'Specification-Title'     : mod_id,
@@ -250,8 +253,7 @@ tasks.named('jar', Jar).configure {
                 'Specification-Version'   : '1', // We are version 1 of ourselves
                 'Implementation-Title'    : project.name,
                 'Implementation-Version'  : project.jar.archiveVersion,
-                'Implementation-Vendor'   : mod_authors,
-                'Implementation-Timestamp': new Date().format("yyyy-MM-dd'T'HH:mm:ssZ")
+                'Implementation-Vendor'   : mod_authors
         ])
     }
 
@@ -259,9 +261,23 @@ tasks.named('jar', Jar).configure {
     finalizedBy 'reobfJar'
 }
 
+def sonaJar = tasks.named('jarJar', Jar) {
+    dependsOn observerJar
+    archiveClassifier = ''
+    finalizedBy 'reobfJarJar'
+}
+tasks.named('assemble').configure { dependsOn sonaJar }
+tasks.matching { it.name.startsWith('prepareRun') }.configureEach { dependsOn observerJar }
+
+tasks.withType(Jar).configureEach {
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+
 tasks.register('sourcesJar', Jar) {
     archiveClassifier = 'sources'
     from sourceSets.main.allSource
+    from project(':sona-observer').sourceSets.main.allSource
 }
 
 // However if you are in a multi-project build, dev time needs unobfed jar files, so you can delay the obfuscation until publishing by doing:
@@ -273,7 +289,7 @@ tasks.register('sourcesJar', Jar) {
 publishing {
     publications {
         register('mavenJava', MavenPublication) {
-            artifact jar
+            artifact sonaJar
         }
     }
     repositories {

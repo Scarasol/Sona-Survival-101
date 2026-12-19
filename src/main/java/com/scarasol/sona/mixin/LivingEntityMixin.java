@@ -7,6 +7,7 @@ import com.scarasol.sona.accessor.mixin.ILivingEntityAccessor;
 import com.scarasol.sona.accessor.ISonaDataAccessor;
 import com.scarasol.sona.configuration.CommonConfig;
 import com.scarasol.sona.effect.PhysicalEffect;
+import com.scarasol.sona.entity.SoundDecoy;
 import com.scarasol.sona.init.SonaDamageTypes;
 import com.scarasol.sona.init.SonaMobEffects;
 import com.scarasol.sona.manager.InjuryManager;
@@ -340,10 +341,11 @@ public abstract class LivingEntityMixin extends Entity implements ILivingEntityA
             } else {
                 setExposureAmplifier(-1);
             }
-            if (CommonConfig.EXPOSURE_INDICATOR.get() && (Object) this instanceof LivingEntity livingEntity && hasEffect(SonaMobEffects.EXPOSURE.get()) && gameTime % 10 == 0) {
+            if (CommonConfig.EXPOSURE_INDICATOR.get() && (Object) this instanceof LivingEntity livingEntity
+                    && !(livingEntity instanceof SoundDecoy) && hasEffect(SonaMobEffects.EXPOSURE.get()) && gameTime % 10 == 0) {
                 int amplifier = getEffect(SonaMobEffects.EXPOSURE.get()).getAmplifier();
                 double renderRange = (amplifier + 1) * 16.0D;
-                ServerRenderEmitter.emitPositionIndicator(level(), livingEntity.position().add(0, livingEntity.getBbHeight() * 0.6F, 0), renderRange, 14);
+                ServerRenderEmitter.emitPositionIndicator(level(), livingEntity.position().add(0, livingEntity.getBbHeight() * 0.6F, 0), renderRange, 14, getUUID(), amplifier);
             }
             if (gameTime % 20 == 0) {
                 float laceration = getSona$laceration();
@@ -375,7 +377,7 @@ public abstract class LivingEntityMixin extends Entity implements ILivingEntityA
                         InjuryManager.injuryTick(livingEntity);
                     }
                     if (livingEntity.isSprinting() && CommonConfig.SOUND_OPEN.get() && CommonConfig.SPRINT_SOUND.get() && gameTime % 60 == 0) {
-                        SoundManager.spawnSoundDecoy(level(), getX(), getY(), getZ(), 0);
+                        SoundManager.spawnSoundDecoy(level(), getX(), getY(), getZ(), 0, getUUID());
                     }
                 }
 

@@ -1,13 +1,10 @@
 package com.scarasol.sona.configuration;
 
-import com.electronwill.nightconfig.core.file.CommentedFileConfig;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.common.ForgeConfigSpec;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -47,9 +44,6 @@ public class CommonConfig {
     public static final ForgeConfigSpec.ConfigValue<String> INFECTED_ZONE_GRASS_COLOR;
     public static final ForgeConfigSpec.ConfigValue<String> INFECTED_ZONE_WATER_COLOR;
 
-    public static final ForgeConfigSpec.ConfigValue<Integer> INFECTION_OVERLAY_PRESET;
-    public static final ForgeConfigSpec.ConfigValue<Integer> INFECTION_X_OFFSET;
-    public static final ForgeConfigSpec.ConfigValue<Integer> INFECTION_Y_OFFSET;
 
     public static final ForgeConfigSpec.ConfigValue<Boolean> INJURY_OPEN;
     public static final ForgeConfigSpec.ConfigValue<Double> INJURY_WEIGHT;
@@ -60,10 +54,6 @@ public class CommonConfig {
     public static final ForgeConfigSpec.ConfigValue<Integer> HEAL_AMOUNT;
     public static final ForgeConfigSpec.ConfigValue<Boolean> HEAL_NEED_BANDAGE;
     public static final ForgeConfigSpec.ConfigValue<Integer> HEAL_THRESHOLD;
-    public static final ForgeConfigSpec.ConfigValue<Integer> INJURY_OVERLAY_PRESET;
-    public static final ForgeConfigSpec.ConfigValue<Integer> INJURY_X_OFFSET;
-    public static final ForgeConfigSpec.ConfigValue<Integer> INJURY_Y_OFFSET;
-    public static final ForgeConfigSpec.ConfigValue<Boolean> RISE_UNDERWATER;
 
     public static final ForgeConfigSpec.ConfigValue<Boolean> ROT_OPEN;
     public static final ForgeConfigSpec.ConfigValue<Double> ROT_WEIGHT;
@@ -238,12 +228,6 @@ public class CommonConfig {
         BUILDER.pop();
         BUILDER.pop();
 
-        BUILDER.push("Infection HUD Customize");
-        INFECTION_OVERLAY_PRESET = BUILDER.comment("Select the HUD preset, 0 is customized.")
-                .defineInRange("HUD Preset", 1, 0, 3);
-        INFECTION_X_OFFSET = BUILDER.defineInRange("HUD X Offset (needs HUD Preset is 0)", 0, 0, 2048);
-        INFECTION_Y_OFFSET = BUILDER.defineInRange("HUD Y Offset (needs HUD Preset is 0)", 0, 0, 2048);
-        BUILDER.pop();
         BUILDER.pop();
 
         BUILDER.push("Injury System");
@@ -270,14 +254,6 @@ public class CommonConfig {
                 "\nFormat: \"minecraft:enchanted_golden_apple, 30, 50\" (\"\" required) means that using Enchanted Golden Apple will gain 30 injury level and 50 bandage level.")
                 .define("Cure Injury Items", Arrays.asList("minecraft:enchanted_golden_apple, 30, 50", "minecraft:golden_apple, 10, 20"), Objects::nonNull);
 
-        BUILDER.push("Injury HUD Customize");
-        INJURY_OVERLAY_PRESET = BUILDER.comment("Select the HUD preset, 0 is customized.")
-                .defineInRange("HUD Preset", 1, 0, 3);
-        INJURY_X_OFFSET = BUILDER.defineInRange("HUD X Offset (needs HUD Preset is 0)", 0, 0, 2048);
-        INJURY_Y_OFFSET = BUILDER.defineInRange("HUD Y Offset (needs HUD Preset is 0)", 0, 0, 2048);
-        RISE_UNDERWATER = BUILDER.comment("Whether the HUD rises when underwater. (needs HUD Preset is 0)")
-                .define("Rise Underwater", true);
-        BUILDER.pop();
         BUILDER.pop();
 
         BUILDER.push("Rot System");
@@ -432,7 +408,7 @@ public class CommonConfig {
         BUILDER.push("Camouflage");
         ENHANCED_CAMOUFLAGE = BUILDER.comment("Camouflaged targets break pursuit when line of sight is lost. "
                         + "Hostile mobs take longer to notice an unexposed, camouflaged player outside their 150-degree field of view.")
-                .define("Enhanced Camouflage", false);
+                .define("Enhanced Camouflage", true);
         BLIND_SPOT_DETECTION_SECONDS = BUILDER.comment("Time in seconds for enhanced camouflage detection outside a mob's field of view.")
                 .defineInRange("Blind Spot Detection Seconds", 3.0, 0.5, 30.0);
         ALWAYS_SHOW_DETECTION_WARNING = BUILDER.comment("Show detection warnings even without camouflage or while exposed. "
@@ -474,25 +450,10 @@ public class CommonConfig {
                 .define("Lock Table Whitelist", new ArrayList<>());
 
         UPDATE_LOG = BUILDER.comment("Whether to show the update log when the player logs in.")
-                .define("Update Log in 130", true);
+                .define("Show Update Log on Login", true);
         BUILDER.pop();
 
         SPEC = BUILDER.build();
-    }
-
-    public static void migrateCamouflageConfig(Path path) {
-        if (!Files.isRegularFile(path)) return;
-        try (var config = CommentedFileConfig.builder(path).sync().preserveInsertionOrder().build()) {
-            config.load();
-            var oldPath = List.of("Misc", "Enhanced Camouflage");
-            if (config.get(oldPath) instanceof Boolean oldValue) {
-                var newPath = ENHANCED_CAMOUFLAGE.getPath();
-                if (!config.contains(newPath)) config.set(newPath, oldValue);
-                config.remove(oldPath);
-                config.removeComment(oldPath);
-                config.save();
-            }
-        }
     }
 
     public static int findIndex(String string, List<String> items){

@@ -1,0 +1,31 @@
+plugins {
+    id 'java'
+}
+
+group = rootProject.mod_group_id
+version = rootProject.mod_version
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+sourceSets.main {
+    java.srcDirs = ['java']
+    resources.srcDirs = ['resources']
+}
+
+repositories {
+    maven { url = 'https://maven.minecraftforge.net/' }
+    mavenCentral()
+}
+
+dependencies {
+    compileOnly("net.minecraftforge:fmlloader:${minecraft_version}-${forge_version}") { transitive = false }
+    compileOnly('net.minecraftforge:forgespi:7.0.1') { transitive = false }
+    compileOnly 'org.ow2.asm:asm:9.7'
+}
+
+jar {
+    manifest.attributes(
+            'Automatic-Module-Name': 'com.scarasol.sona.observer',
+            'FMLModType': 'LANGPROVIDER',
+            'Implementation-Version': project.version)
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}

@@ -232,7 +232,7 @@ public class ManagerEventHandler {
     public static void syncData(PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer serverPlayer) {
             if (CommonConfig.UPDATE_LOG.get()) {
-                for (int i = 1; i <= 8; i++) {
+                for (int i = 1; i <= 6; i++) {
                     serverPlayer.sendSystemMessage(Component.translatable("msg.sona.update_log_" + i));
                 }
             }

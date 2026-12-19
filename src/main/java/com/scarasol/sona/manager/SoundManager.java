@@ -24,6 +24,8 @@ import net.minecraftforge.registries.ForgeRegistries;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import javax.annotation.Nullable;
 
 public class SoundManager {
 
@@ -76,8 +78,13 @@ public class SoundManager {
     }
 
     public static void spawnSoundDecoy(Level level, double x, double y, double z, int amplifier){
+        spawnSoundDecoy(level, x, y, z, amplifier, null);
+    }
+
+    public static void spawnSoundDecoy(Level level, double x, double y, double z, int amplifier, @Nullable UUID soundOwner){
         if (level instanceof ServerLevel serverLevel && SonaEventHooks.spawnSoundDecoy(serverLevel, BlockPos.containing(x, y, z), amplifier, SonaSoundEvent.State.DECOY)){
             SoundDecoy soundDecoy = new SoundDecoy(SonaEntities.SOUND_DECOY.get(), level, amplifier);
+            soundDecoy.setSoundOwner(soundOwner);
             soundDecoy.setPos(x, y, z);
             soundDecoy.finalizeSpawn(serverLevel, level.getCurrentDifficultyAt(BlockPos.containing(x, y, z)), MobSpawnType.MOB_SUMMONED, null, null);
             serverLevel.addFreshEntity(soundDecoy);

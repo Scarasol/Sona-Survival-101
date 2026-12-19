@@ -2,6 +2,7 @@ package com.scarasol.sona.rot;
 
 import com.mojang.authlib.GameProfile;
 import com.scarasol.sona.configuration.CommonConfig;
+import com.scarasol.sona.manager.RotHandlerObservation;
 import com.scarasol.sona.manager.RotItemHandlerWrapper;
 import com.scarasol.sona.manager.RotManager;
 import com.scarasol.sona.manager.RotTransactions;
@@ -65,6 +66,8 @@ import net.p3pp3rf1y.sophisticatedbackpacks.common.gui.BackpackContext;
 import net.p3pp3rf1y.sophisticatedbackpacks.util.PlayerInventoryProvider;
 import net.p3pp3rf1y.sophisticatedbackpacks.upgrades.refill.RefillUpgradeWrapper;
 import net.p3pp3rf1y.sophisticatedcore.upgrades.pickup.PickupUpgradeWrapper;
+import noobanidus.mods.lootr.block.entities.LootrChestBlockEntity;
+import noobanidus.mods.lootr.data.ChestData;
 import org.violetmoon.quark.base.handler.ProxiedItemStackHandler;
 import org.violetmoon.quark.base.handler.SortingHandler;
 
@@ -542,6 +545,10 @@ public final class RotGameTests {
             block.setBackpack(new ItemStack(ForgeRegistries.ITEMS.getValue(
                     new ResourceLocation("sophisticatedbackpacks", "backpack"))));
             IBackpackWrapper bag = block.getBackpackWrapper();
+            var capability = block.getCapability(ForgeCapabilities.ITEM_HANDLER, Direction.UP);
+            IItemHandler nativeHandler = capability.orElseThrow(AssertionError::new);
+            helper.assertTrue(!(nativeHandler instanceof RotItemHandlerWrapper)
+                    && RotHandlerObservation.registered(nativeHandler), "Placed backpack retains its original handler");
             bag.getUpgradeHandler().setStackInSlot(0, new ItemStack(ForgeRegistries.ITEMS.getValue(
                     new ResourceLocation("sophisticatedbackpacks", targeted ? "advanced_refill_upgrade" : "refill_upgrade"))));
             var refill = bag.getUpgradeHandler().getWrappersThatImplement(RefillUpgradeWrapper.class).get(0);
@@ -737,6 +744,90 @@ public final class RotGameTests {
         RotTransactions.runMenu(player, menu, () -> menu.clicked(0, 0, ClickType.PICKUP, player));
         helper.assertTrue(container.getItem(0).getCount() == 14, "MCreator menu shares the physical inventory");
         checkRot(helper, container.getItem(0), (12 * 70.0 + 40) / 14);
+        helper.succeed();
+    }
+
+    @GameTest(template = "rot_empty")
+    public static void lootrSharedChestKeepsPlayerInventoriesSeparate(GameTestHelper helper) {
+        BlockPos pos = new BlockPos(1, 1, 1);
+        helper.setBlock(pos, ForgeRegistries.BLOCKS.getValue(new ResourceLocation("lootr", "lootr_chest")));
+        var chest = (LootrChestBlockEntity) helper.getBlockEntity(pos);
+        var dimension = helper.getLevel().dimension();
+        var storage = ChestData.id(dimension, chest.getBlockPos(), chest.getTileId()).get();
+        var data = ChestData.unwrap(storage, chest.getTileId(), dimension, chest.getBlockPos(), chest.getContainerSize());
+        ServerPlayer first = player(helper), second = player(helper);
+        for (var owner : List.of(first, second)) {
+            data.createInventory(owner, (player, inventory, table, seed) ->
+                    inventory.setItem(0, food(helper, 2, player == first ? 80 : 20)), chest);
+        }
+        var a = data.getInventory(first);
+        var b = data.getInventory(second);
+        helper.assertTrue(a != b && a.getTileId().equals(b.getTileId()), "Two views of one Lootr chest");
+        var firstView = new InvWrapper(a);
+        var secondView = new InvWrapper(b);
+        ItemStack low = food(helper, 2, 0), high = food(helper, 2, 100);
+        data.setDirty(false);
+        RotTransactions.runMenu(first, new TestMenu(firstView), () -> {
+            helper.assertTrue(firstView.insertItem(0, low, false).isEmpty(), "First player insertion accepted");
+            RotTransactions.runMenu(second, new TestMenu(secondView), () ->
+                    helper.assertTrue(secondView.insertItem(0, high, false).isEmpty(), "Second player insertion accepted"));
+        });
+        helper.assertTrue(data.isDirty(), "Lootr storage marked dirty");
+        var reloaded = ChestData.load(data.save(new CompoundTag()));
+        helper.assertTrue(reloaded.getSize() == chest.getContainerSize(), "Lootr storage size persisted");
+        ItemStack one = reloaded.getInventory(first).getItem(0);
+        ItemStack two = reloaded.getInventory(second).getItem(0);
+        helper.assertTrue(one.getCount() == 4 && two.getCount() == 4, "Separate quantities after reload");
+        checkRot(helper, one, 40);
+        checkRot(helper, two, 60);
+        helper.succeed();
+    }
+
+    @GameTest(template = "rot_empty")
+    public static void pairedTransfersDoNotPool(GameTestHelper helper) {
+        ItemStackHandler handler = new ItemStackHandler(4);
+        RotHandlerObservation.register(handler);
+        handler.setStackInSlot(0, food(helper, 2, 80));
+        handler.setStackInSlot(1, food(helper, 2, 20));
+        handler.setStackInSlot(2, food(helper, 2, 0));
+        handler.setStackInSlot(3, food(helper, 2, 0));
+        RotTransactions.runMenu(player(helper), new TestMenu(handler), () -> {
+            ItemStack first = handler.extractItem(0, 2, false);
+            ItemStack second = handler.extractItem(1, 2, false);
+            helper.assertTrue(handler.insertItem(2, first, false).isEmpty(), "First transfer accepted");
+            helper.assertTrue(handler.insertItem(3, second, false).isEmpty(), "Second transfer accepted");
+        });
+        helper.assertTrue(handler.getStackInSlot(0).isEmpty() && handler.getStackInSlot(1).isEmpty()
+                && handler.getStackInSlot(2).getCount() == 4 && handler.getStackInSlot(3).getCount() == 4,
+                "Both transfers conserve quantity");
+        checkRot(helper, handler.getStackInSlot(2), 40);
+        checkRot(helper, handler.getStackInSlot(3), 10);
+        helper.succeed();
+    }
+
+    @GameTest(template = "rot_empty")
+    public static void capacityProbeKeepsIndependentCallback(GameTestHelper helper) {
+        ItemStackHandler handler = new ItemStackHandler(3) {
+            @Override public ItemStack getStackInSlot(int slot) { return super.getStackInSlot(slot).copy(); }
+            @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                if (simulate && slot == 0 && getStackInSlot(0).isEmpty()) {
+                    setStackInSlot(1, ItemStack.EMPTY);
+                    setStackInSlot(2, getStackInSlot(2).copyWithCount(6));
+                }
+                return super.insertItem(slot, stack, simulate);
+            }
+        };
+        RotHandlerObservation.register(handler);
+        handler.setStackInSlot(0, food(helper, 10, 80));
+        handler.setStackInSlot(1, food(helper, 2, 20));
+        handler.setStackInSlot(2, food(helper, 4, 50));
+        TestMenu menu = new TestMenu(handler);
+        ItemStack probe = food(helper, 1, 10);
+        RotTransactions.runMenu(player(helper), menu, () -> menu.getSlot(0).getMaxStackSize(probe));
+        helper.assertTrue(handler.getStackInSlot(0).getCount() == 10 && handler.getStackInSlot(1).isEmpty()
+                && handler.getStackInSlot(2).getCount() == 6, "Probe restored, callback persisted");
+        checkRot(helper, handler.getStackInSlot(0), 80);
+        checkRot(helper, handler.getStackInSlot(2), 40);
         helper.succeed();
     }
 

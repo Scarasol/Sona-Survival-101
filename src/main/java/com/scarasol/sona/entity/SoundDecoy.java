@@ -25,6 +25,7 @@ import net.minecraftforge.network.PlayMessages;
 import org.jetbrains.annotations.NotNull;
 
 import javax.annotation.Nullable;
+import java.util.UUID;
 
 public class SoundDecoy extends Mob {
 
@@ -32,6 +33,11 @@ public class SoundDecoy extends Mob {
     private int life;
 
     private String soundEvent;
+    @Nullable private UUID soundOwner;
+
+    public void setSoundOwner(@Nullable UUID soundOwner) {
+        this.soundOwner = soundOwner;
+    }
 
     public SoundDecoy(EntityType<? extends Mob> entityType, Level level, int amplifier) {
         super(entityType, level);
@@ -98,6 +104,7 @@ public class SoundDecoy extends Mob {
     @Override
     public void readAdditionalSaveData(@NotNull CompoundTag compoundTag) {
         super.readAdditionalSaveData(compoundTag);
+        soundOwner = compoundTag.hasUUID("SoundOwner") ? compoundTag.getUUID("SoundOwner") : null;
         if (compoundTag.contains("Life"))
             this.life = compoundTag.getInt("Life");
         if (compoundTag.contains("Amplifier"))
@@ -110,6 +117,7 @@ public class SoundDecoy extends Mob {
     @Override
     public void addAdditionalSaveData(@NotNull CompoundTag compoundTag) {
         super.addAdditionalSaveData(compoundTag);
+        if (soundOwner != null) compoundTag.putUUID("SoundOwner", soundOwner);
         compoundTag.putInt("Life", this.life);
         compoundTag.putInt("Amplifier", this.amplifier);
     }
@@ -121,7 +129,7 @@ public class SoundDecoy extends Mob {
             accessor.setExposureAmplifier(this.amplifier);
         }
         if (!level().isClientSide() && CommonConfig.EXPOSURE_INDICATOR.get() && tickCount % 10 == 0) {
-            ServerRenderEmitter.emitPositionIndicator(level(), position(), (amplifier + 1) * 16.0D, 14);
+            ServerRenderEmitter.emitPositionIndicator(level(), position(), (amplifier + 1) * 16.0D, 14, getUUID(), amplifier, soundOwner);
         }
         if (life % 10 == 0 && !level().getEntitiesOfClass(SoundDecoy.class, getBoundingBox().inflate(8), soundDecoy -> soundDecoy.amplifier >= this.amplifier && soundDecoy != this).isEmpty()) {
             this.discard();
